@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.sluggyard.tv.ui.design.SlugYardPalette
+import com.sluggyard.tv.ui.design.glassPanel
 import com.sluggyard.tv.ui.design.SlugYardTvMetrics
 import com.sluggyard.tv.ui.app.ButtonStyle
 import com.sluggyard.tv.ui.app.TvButton
@@ -41,6 +42,8 @@ fun ContinueWatchingOptionsDialog(
     onViewDetails: () -> Unit,
     onRemove: () -> Unit,
     onDismiss: () -> Unit,
+    message: String = "Open its page, or take it off this row. Your watch history is kept.",
+    removeLabel: String = "Remove from Continue watching",
 ) {
     val cancelFocusRequester = remember { FocusRequester() }
     var actionsArmed by remember { mutableStateOf(false) }
@@ -59,8 +62,7 @@ fun ContinueWatchingOptionsDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.42f)
-                .background(SlugYardPalette.Surface, RoundedCornerShape(SlugYardTvMetrics.SheetCornerRadius))
-                .border(1.dp, SlugYardPalette.Divider, RoundedCornerShape(SlugYardTvMetrics.SheetCornerRadius))
+                .glassPanel(RoundedCornerShape(SlugYardTvMetrics.SheetCornerRadius))
                 .onPreviewKeyEvent { event ->
                     if (actionsArmed) return@onPreviewKeyEvent false
                     val isSelect = event.key == Key.DirectionCenter ||
@@ -78,7 +80,7 @@ fun ContinueWatchingOptionsDialog(
                 color = SlugYardPalette.OnCanvas,
             )
             Text(
-                text = "View details or remove this title from Continue Watching.",
+                text = message,
                 style = MaterialTheme.typography.bodyMedium,
                 color = SlugYardPalette.OnCanvasMuted,
             )
@@ -98,7 +100,7 @@ fun ContinueWatchingOptionsDialog(
                 fillMaxWidth = true,
             )
             TvButton(
-                label = "Remove from Continue Watching",
+                label = removeLabel,
                 onClick = { if (actionsArmed) onRemove() },
                 style = ButtonStyle.Ghost,
                 enabled = actionsArmed,

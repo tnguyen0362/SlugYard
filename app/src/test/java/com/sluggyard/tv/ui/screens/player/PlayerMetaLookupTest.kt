@@ -30,6 +30,20 @@ class PlayerMetaLookupTest {
     }
 
     @Test
+    fun normalizesShowEpisodeIdWhenParentMissing() {
+        val lookup = PlayerMetaLookup.resolve(
+            contentId = "tt0944947:1:2",
+            contentType = "show",
+            parentId = null,
+            parentType = null,
+        )
+        assertEquals("tt0944947", lookup?.id)
+        assertEquals("show", lookup?.type)
+        assertEquals("series", PlayerMetaLookup.catalogType(lookup?.type))
+        assertEquals("tv", PlayerMetaLookup.catalogType("tvshow"))
+    }
+
+    @Test
     fun leavesMovieIdUnchanged() {
         assertEquals("tt0133093", PlayerMetaLookup.normalizeSeriesMetaId("tt0133093"))
     }

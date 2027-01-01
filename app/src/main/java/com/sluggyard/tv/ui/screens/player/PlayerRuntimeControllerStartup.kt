@@ -28,6 +28,8 @@ internal fun PlayerRuntimeController.configureLaunch(source: ResolvedPlaybackSou
     currentStreamDescription = source.streamDescription ?: currentStreamDescription
     currentAddonName = source.addonName ?: currentAddonName
     currentInfoHash = source.infoHash
+    currentFileIdx = source.fileIndex
+    if (source.trackers.isNotEmpty()) currentTorrentSources = source.trackers
     isTorrentStream = source.infoHash != null && !source.url.startsWith("http", ignoreCase = true)
     currentStreamMimeType = PlayerMediaSourceFactory.inferMimeType(
         url = source.url,

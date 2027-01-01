@@ -1,6 +1,11 @@
 package com.sluggyard.tv.ui.app.player
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,7 +44,10 @@ import coil3.request.ImageRequest
 import coil3.size.Size
 import com.sluggyard.tv.ui.design.SlugYardPalette
 import com.sluggyard.tv.ui.design.SlugYardTvMetrics
+import com.sluggyard.tv.ui.app.TitleLogo
+import com.sluggyard.tv.ui.app.TvButton
 import com.sluggyard.tv.ui.app.preferTvBackdropUrl
+import com.sluggyard.tv.ui.app.titleLogoUrl
 
 /**
  * Single play-handoff chrome: full-bleed title art + status line.
@@ -89,121 +97,75 @@ fun PlayPreparingSurface(
                 )
             }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = 0.35f), Color.Black.copy(alpha = 0.85f)),
-                    ),
-                ),
-        )
+        Box(Modifier.fillMaxSize().background(PreparingSideScrim).background(PreparingBottomScrim))
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(horizontal = SlugYardTvMetrics.ScreenHorizontalInset, vertical = 48.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(start = SlugYardTvMetrics.ScreenHorizontalInset, bottom = 52.dp)
+                .widthIn(max = 560.dp),
         ) {
+            TitleLogo(
+                logoUrl = titleLogoUrl(contentId),
+                title = title,
+                modifier = Modifier.width(320.dp).height(92.dp),
+            )
+            Spacer(Modifier.height(18.dp))
             Text(
-                title,
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Medium,
+                statusMessage,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold,
                 color = Color.White,
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (showProgressSpinner && !showChooser) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp,
-                        color = Color.White,
+            if (showChooser && availability.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Also on ${availability.joinToString(", ")}",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = SlugYardPalette.OnCanvasMuted,
+                )
+            }
+            if (showProgressSpinner && !showChooser) {
+                Spacer(Modifier.height(18.dp))
+                val bar = Modifier.width(360.dp).height(4.dp).clip(RoundedCornerShape(2.dp))
+                if (loadingProgress != null) {
+                    LinearProgressIndicator(
+                        progress = { loadingProgress.coerceIn(0f, 1f) },
+                        modifier = bar,
+                        color = SlugYardPalette.Accent,
+                        trackColor = Color.White.copy(alpha = 0.2f),
+                        drawStopIndicator = {},
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = bar,
+                        color = SlugYardPalette.Accent,
+                        trackColor = Color.White.copy(alpha = 0.2f),
                     )
                 }
-                Text(
-                    statusMessage,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (!showChooser) Color.White.copy(alpha = 0.9f) else SlugYardPalette.Danger,
-                )
-            }
-            loadingProgress?.let { progress ->
-                LinearProgressIndicator(
-                    progress = { progress.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth(0.38f),
-                    color = SlugYardPalette.Accent,
-                    trackColor = SlugYardPalette.SurfaceElevated,
-                )
-            }
-            if (showChooser && availability.isNotEmpty()) {
-                Text(
-                    "Also available on ${availability.joinToString(" · ")}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.85f),
-                )
             }
             if (onBack != null || (showChooser && onChooseSource != null)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Spacer(Modifier.height(20.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (showChooser && onChooseSource != null) {
-                        var chooseFocused by remember { mutableStateOf(false) }
-                        Button(
-                            onClick = onChooseSource,
-                            shape = RoundedCornerShape(SlugYardTvMetrics.PillCornerRadius),
-                            modifier = Modifier
-                                .then(
-                                    if (chooseSourceFocusRequester != null) {
-                                        Modifier.focusRequester(chooseSourceFocusRequester)
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .onFocusChanged { chooseFocused = it.isFocused }
-                                .then(
-                                    if (chooseFocused) {
-                                        Modifier.border(
-                                            3.dp,
-                                            SlugYardPalette.FocusRing,
-                                            RoundedCornerShape(SlugYardTvMetrics.PillCornerRadius),
-                                        )
-                                    } else {
-                                        Modifier
-                                    },
-                                ),
-                        ) { Text("Choose source") }
+                        TvButton("See all versions", onChooseSource, focusRequester = chooseSourceFocusRequester)
                     }
                     if (onBack != null) {
-                        var backFocused by remember { mutableStateOf(false) }
-                        OutlinedButton(
-                            onClick = onBack,
-                            shape = RoundedCornerShape(SlugYardTvMetrics.PillCornerRadius),
-                            modifier = Modifier
-                                .then(
-                                    if (backFocusRequester != null) {
-                                        Modifier.focusRequester(backFocusRequester)
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .onFocusChanged { backFocused = it.isFocused }
-                                .then(
-                                    if (backFocused) {
-                                        Modifier.border(
-                                            3.dp,
-                                            SlugYardPalette.FocusRing,
-                                            RoundedCornerShape(SlugYardTvMetrics.PillCornerRadius),
-                                        )
-                                    } else {
-                                        Modifier
-                                    },
-                                ),
-                        ) { Text("Back") }
+                        TvButton(if (showChooser) "Back" else "Cancel", onBack, focusRequester = backFocusRequester)
                     }
                 }
             }
         }
     }
 }
+
+private val PreparingSideScrim = Brush.horizontalGradient(
+    0f to SlugYardPalette.Canvas.copy(alpha = 0.9f),
+    0.7f to Color.Transparent,
+)
+private val PreparingBottomScrim = Brush.verticalGradient(
+    0.25f to Color.Transparent,
+    1f to SlugYardPalette.Canvas,
+)
 
 /**
  * Prepare / Finding art. Prefer landscape backdrop; fall back to poster so the chrome is

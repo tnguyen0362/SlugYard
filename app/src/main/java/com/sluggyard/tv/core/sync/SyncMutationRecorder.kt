@@ -14,6 +14,10 @@ class SyncMutationRecorder(
     private val sessions: SupabaseSessionStore,
     private val local: LocalSyncStore,
 ) {
+    /** Key for locking service credentials; null when signed out or not signed in since an update. */
+    suspend fun vaultKey(): ByteArray? =
+        (sessions.read() as? SupabaseSessionState.Active)?.session?.let { sessions.readVaultKey(it.userId) }
+
     suspend fun record(mutation: SyncMutation): SyncResult<Unit> {
         val session = (sessions.read() as? SupabaseSessionState.Active)?.session
             ?: return SyncResult.Failure(SyncFailureKind.Unauthorized)
@@ -24,7 +28,7 @@ class SyncMutationRecorder(
 
     suspend fun recordDelete(
         domain: SyncDomain,
-        profileId: Int,
+        profileId: Int?,
         recordKey: String,
         changedAtEpochMs: Long,
     ): SyncResult<Unit> {

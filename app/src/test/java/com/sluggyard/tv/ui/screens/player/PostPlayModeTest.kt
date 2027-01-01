@@ -1,7 +1,6 @@
 package com.sluggyard.tv.ui.screens.player
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -74,7 +73,10 @@ class PostPlayModeTest {
     }
 
     @Test
-    fun `blocksNaturalCompletion is true for AutoPlay only while searching or counting down`() {
+    fun `blocksNaturalCompletion stays true for a passive Up next card`() {
+        // A card with no countdown used to count as "not blocking", and the screen
+        // left the player the moment the file ended — the popup never stayed up.
+        assertTrue(PostPlayMode.AutoPlay(nextEpisode = episodeA).blocksNaturalCompletion())
         assertTrue(
             PostPlayMode.AutoPlay(nextEpisode = episodeA, searching = true).blocksNaturalCompletion()
         )
@@ -82,10 +84,5 @@ class PostPlayModeTest {
             PostPlayMode.AutoPlay(nextEpisode = episodeA, sourceName = "X", countdownSec = 1)
                 .blocksNaturalCompletion()
         )
-    }
-
-    @Test
-    fun `blocksNaturalCompletion is false for passive AutoPlay card`() {
-        assertFalse(PostPlayMode.AutoPlay(nextEpisode = episodeA).blocksNaturalCompletion())
     }
 }

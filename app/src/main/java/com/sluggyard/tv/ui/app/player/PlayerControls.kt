@@ -6,6 +6,16 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.SwapHoriz
+import com.sluggyard.tv.ui.app.TitleLogo
+import com.sluggyard.tv.ui.app.TvButton
+import com.sluggyard.tv.ui.app.titleLogoUrl
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -29,7 +39,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
-import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Speed
@@ -71,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.sluggyard.tv.ui.design.SlugYardPalette
 import com.sluggyard.tv.ui.design.SlugYardTvMetrics
+import com.sluggyard.tv.ui.screens.player.PlayerNextEpisodeRules
 import com.sluggyard.tv.ui.screens.player.PlayerUiState
 import com.sluggyard.tv.ui.screens.player.PlayerControlActions
 import androidx.compose.runtime.LaunchedEffect
@@ -95,13 +105,7 @@ fun PlayerControls(
 ) {
     val backFocusRequester = remember { FocusRequester() }
     val scrubberFocusRequester = remember { FocusRequester() }
-    val sourcesFocusRequester = remember { FocusRequester() }
-    val audioFocusRequester = remember { FocusRequester() }
-    val subtitlesFocusRequester = remember { FocusRequester() }
-    val speedFocusRequester = remember { FocusRequester() }
-    val aspectRatioFocusRequester = remember { FocusRequester() }
-    val episodesFocusRequester = remember { FocusRequester() }
-    val hasEpisodes = state.contentType?.lowercase() in setOf("series", "tv")
+    val hasEpisodes = PlayerNextEpisodeRules.isSeriesLikeContentType(state.contentType)
     val streamLabel = state.currentStreamName?.cleanPlayerStreamLabel()
     val selectedSubtitleLabel = state.subtitleTracks
         .firstOrNull { it.index == state.selectedSubtitleTrackIndex || it.isSelected }
@@ -111,7 +115,7 @@ fun PlayerControls(
             listOfNotNull(language, format).joinToString(" ")
         }
         ?: state.selectedAddonSubtitle?.getDisplayLanguage()
-        ?: "Off"
+        ?: "Subtitles off"
     val selectedAudioLabel = state.audioTracks
         .firstOrNull { it.index == state.selectedAudioTrackIndex || it.isSelected }
         ?.let(::audioTrackUiLabel)
@@ -126,6 +130,14 @@ fun PlayerControls(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .background(
+                // Paused text sits on a video frame of unknown brightness; the side shade keeps it
+                // readable without outlining every letter.
+                Brush.horizontalGradient(
+                    0f to SlugYardPalette.Canvas.copy(alpha = if (showPausedMeta) .86f else 0f),
+                    0.66f to Color.Transparent,
+                ),
+            )
             .background(
                 Brush.verticalGradient(
                     0f to SlugYardPalette.Canvas.copy(alpha = .72f),
@@ -153,13 +165,12 @@ fun PlayerControls(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                PlayerIconButton(
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
+                TvButton(
+                    label = "Back",
                     onClick = actions.onBack,
-                    emphasis = ButtonEmphasis.SECONDARY,
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
                     focusRequester = backFocusRequester,
-                    downFocusRequester = scrubberFocusRequester,
+                    modifier = Modifier.focusProperties { down = scrubberFocusRequester },
                 )
                 if (!showPausedMeta) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -193,63 +204,65 @@ fun PlayerControls(
             }
         }
 
+        // Same information the old pause screen had: logo, episode, ratings and synopsis.
         if (showPausedMeta) {
             Column(
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .fillMaxWidth(0.5f)
-                    .padding(bottom = 48.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .align(Alignment.BottomStart)
+                    .width(480.dp)
+                    .padding(bottom = 122.dp),
             ) {
                 val heading = state.contentName ?: state.title
-                val logoUrl = state.logo?.takeIf { it.isNotBlank() }
-                if (logoUrl != null) {
-                    AsyncImage(
-                        model = logoUrl,
-                        contentDescription = heading,
-                        modifier = Modifier
-                            .fillMaxWidth(0.78f)
-                            .heightIn(max = 104.dp),
-                        alignment = Alignment.CenterStart,
-                        contentScale = ContentScale.Fit,
-                    )
-                } else {
-                    OutlinedPlayerText(
-                        text = heading,
-                        style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 2,
-                    )
-                }
-                state.title.takeIf { it.isNotBlank() && it != state.contentName }?.let {
-                    OutlinedPlayerText(
-                        text = it,
-                        style = MaterialTheme.typography.titleMedium,
-                        outlineWidth = 3f,
-                        maxLines = 2,
-                    )
-                }
-                PauseRatingRow(
-                    imdbRating = state.imdbRating,
-                    tmdbRating = state.tmdbVoteAverage,
-                    season = state.currentSeason,
-                    episode = state.currentEpisode,
+                TitleLogo(
+                    logoUrl = state.logo?.takeIf { it.isNotBlank() } ?: titleLogoUrl(state.currentVideoId),
+                    title = heading,
+                    modifier = Modifier.width(320.dp).height(92.dp),
                 )
+                Spacer(Modifier.height(12.dp))
+                val episodeName = state.title.takeIf { it.isNotBlank() && it != state.contentName }
+                val episodeLine = listOfNotNull(
+                    state.currentSeason?.let { season -> state.currentEpisode?.let { "S$season E$it" } },
+                    episodeName,
+                ).joinToString("  ")
+                if (episodeLine.isNotBlank()) {
+                    Text(
+                        episodeLine,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                val ratings = listOfNotNull(
+                    state.imdbRating?.takeIf { it > 0f }?.let { "IMDb ${formatPlayerRating(it.toDouble())}" },
+                    state.tmdbVoteAverage?.takeIf { it > 0.0 }?.let { "TMDB ${formatPlayerRating(it)}" },
+                ).joinToString("   ")
+                if (ratings.isNotBlank()) {
+                    Text(
+                        ratings,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SlugYardPalette.Accent,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
                 state.description?.takeIf { it.isNotBlank() }?.let {
-                    OutlinedPlayerText(
-                        text = it,
-                        style = PauseDescriptionTextStyle,
-                        color = Color.White.copy(alpha = 0.94f),
-                        outlineWidth = 3f,
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Color(0xFFE2E2E4),
                         maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
         }
 
-        // Netflix-style bottom chrome: full-width scrubber, then a left-aligned action row.
         Column(
             modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             PlayerScrubber(
                 currentPositionMs = currentPositionMs,
@@ -259,12 +272,8 @@ fun PlayerControls(
                 onSeekPreview = actions.onSeekPreview,
                 onSeekCommit = actions.onSeekCommit,
                 onConfirm = {
-                    // After a long scrub focus stays on the bar; OK used to do nothing
-                    // while the media Play/Pause key still worked — map Center/Enter
-                    // to play/pause (and commit any in-flight preview seek first).
-                    if (state.pendingPreviewSeekPosition != null) {
-                        actions.onSeekCommit()
-                    }
+                    // OK on the bar also plays/pauses, committing any scrub in progress first.
+                    if (state.pendingPreviewSeekPosition != null) actions.onSeekCommit()
                     actions.onPlayPause()
                 },
                 focusRequester = scrubberFocusRequester,
@@ -272,80 +281,71 @@ fun PlayerControls(
                 downFocusRequester = playPauseFocusRequester,
                 modifier = Modifier.fillMaxWidth(),
             )
+            // Every control is a labelled button that also shows its current value. The row
+            // scrolls, so long track names never push a control off screen.
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                // Top-align so play/pause sits on the same icon row as labeled
-                // controls (CenterVertically floated it between icon + caption).
-                verticalAlignment = Alignment.Top,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .focusProperties { up = scrubberFocusRequester }
+                    .focusGroup(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                PlayerIconButton(
+                PlayerAction(
                     icon = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = if (state.isPlaying) "Pause" else "Play",
+                    label = if (state.isPlaying) "Pause" else "Play",
                     onClick = actions.onPlayPause,
-                    emphasis = ButtonEmphasis.PRIMARY,
-                    focusRequester = playPauseFocusRequester,
                     upFocusRequester = scrubberFocusRequester,
-                    downFocusRequester = null,
-                    rightFocusRequester = subtitlesFocusRequester,
+                    modifier = Modifier.focusRequester(playPauseFocusRequester),
                 )
-                PlayerLabeledIconButton(
-                    icon = Icons.Filled.Subtitles,
-                    label = selectedSubtitleLabel,
-                    onClick = actions.onSubtitles,
-                    focusRequester = subtitlesFocusRequester,
-                    upFocusRequester = scrubberFocusRequester,
-                    leftFocusRequester = playPauseFocusRequester,
-                    rightFocusRequester = audioFocusRequester,
-                )
-                PlayerLabeledIconButton(
-                    icon = Icons.Filled.Audiotrack,
-                    label = selectedAudioLabel,
-                    onClick = actions.onAudio,
-                    focusRequester = audioFocusRequester,
-                    upFocusRequester = scrubberFocusRequester,
-                    leftFocusRequester = subtitlesFocusRequester,
-                    rightFocusRequester = if (hasEpisodes) episodesFocusRequester else sourcesFocusRequester,
-                )
+                PlayerAction(Icons.Filled.Subtitles, selectedSubtitleLabel, actions.onSubtitles, scrubberFocusRequester, "Subtitles: $selectedSubtitleLabel")
+                PlayerAction(Icons.Filled.Audiotrack, selectedAudioLabel, actions.onAudio, scrubberFocusRequester, "Audio: $selectedAudioLabel")
                 if (hasEpisodes) {
-                    PlayerLabeledIconButton(
-                        icon = Icons.AutoMirrored.Filled.PlaylistPlay,
-                        label = "Episodes",
-                        onClick = actions.onEpisodes,
-                        focusRequester = episodesFocusRequester,
-                        upFocusRequester = scrubberFocusRequester,
-                        leftFocusRequester = audioFocusRequester,
-                        rightFocusRequester = sourcesFocusRequester,
-                    )
+                    PlayerAction(Icons.AutoMirrored.Filled.PlaylistPlay, "Episodes", actions.onEpisodes, scrubberFocusRequester)
                 }
-                PlayerLabeledIconButton(
-                    icon = Icons.Filled.Layers,
-                    label = "Sources",
-                    onClick = actions.onSources,
-                    focusRequester = sourcesFocusRequester,
-                    upFocusRequester = scrubberFocusRequester,
-                    leftFocusRequester = if (hasEpisodes) episodesFocusRequester else audioFocusRequester,
-                    rightFocusRequester = aspectRatioFocusRequester,
-                )
-                PlayerLabeledIconButton(
-                    icon = Icons.Filled.AspectRatio,
-                    label = stringResource(state.aspectMode.labelResId),
-                    onClick = actions.onToggleAspectRatio,
-                    focusRequester = aspectRatioFocusRequester,
-                    upFocusRequester = scrubberFocusRequester,
-                    leftFocusRequester = sourcesFocusRequester,
-                    rightFocusRequester = speedFocusRequester,
-                )
-                PlayerLabeledIconButton(
-                    icon = Icons.Filled.Speed,
-                    label = "${state.playbackSpeed}×",
-                    onClick = actions.onSpeed,
-                    focusRequester = speedFocusRequester,
-                    upFocusRequester = scrubberFocusRequester,
-                    leftFocusRequester = aspectRatioFocusRequester,
-                )
+                PlayerAction(Icons.Filled.SwapHoriz, "Versions", actions.onSources, scrubberFocusRequester)
+                val pictureLabel = stringResource(state.aspectMode.labelResId)
+                PlayerAction(Icons.Filled.AspectRatio, pictureLabel, actions.onToggleAspectRatio, scrubberFocusRequester, "Picture size: $pictureLabel")
+                val speedLabel = "${state.playbackSpeed.toString().removeSuffix(".0")}×"
+                PlayerAction(Icons.Filled.Speed, speedLabel, actions.onSpeed, scrubberFocusRequester, "Speed: $speedLabel")
+                PlayerAction(Icons.Filled.Replay, "Start over", actions.onStartOver, scrubberFocusRequester)
             }
         }
+    }
+}
+
+@Composable
+private fun PlayerAction(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    upFocusRequester: FocusRequester,
+    description: String = label,
+    modifier: Modifier = Modifier,
+) {
+    val interactions = remember { MutableInteractionSource() }
+    val focused by interactions.collectIsFocusedAsState()
+    val content = if (focused) SlugYardPalette.OnFocus else SlugYardPalette.OnCanvas
+    Row(
+        modifier = modifier
+            .focusProperties { up = upFocusRequester }
+            .height(42.dp)
+            .clip(RoundedCornerShape(SlugYardTvMetrics.ButtonCornerRadius))
+            .background(if (focused) SlugYardPalette.FocusRing else Color.Transparent)
+            .clickable(interactionSource = interactions, indication = null, onClick = onClick)
+            .semantics { contentDescription = description; role = Role.Button }
+            .padding(horizontal = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = content, modifier = Modifier.size(20.dp))
+        Text(
+            label.take(22),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = content,
+            maxLines = 1,
+        )
     }
 }
 
@@ -382,7 +382,7 @@ private fun PlayerScrubber(
         animationSpec = if (isScrubbing) tween(0) else tween(150),
         label = "scrubber progress",
     )
-    val trackHeight = if (isFocused) 5.dp else 3.dp
+    val trackHeight = if (isFocused) 8.dp else 5.dp
 
     Column(
         modifier = modifier,
@@ -391,7 +391,7 @@ private fun PlayerScrubber(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(12.dp)
+                .height(22.dp)
                 .focusRequester(focusRequester)
                 .then(
                     if (upFocusRequester != null || downFocusRequester != null || leftFocusRequester != null) {
@@ -476,10 +476,10 @@ private fun PlayerScrubber(
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
-                        .offset(x = trackWidth * animatedProgress - 5.dp)
-                        .size(10.dp)
+                        .offset(x = trackWidth * animatedProgress - 10.dp)
+                        .size(20.dp)
                         .clip(CircleShape)
-                        .background(if (isScrubbing) SlugYardPalette.OnCanvas else SlugYardPalette.Accent),
+                        .background(SlugYardPalette.FocusRing),
                 )
             }
         }
@@ -487,10 +487,10 @@ private fun PlayerScrubber(
             Text(
                 text = formatPlayerTime(displayPositionMs),
                 color = if (isScrubbing) SlugYardPalette.OnCanvas else SlugYardPalette.OnCanvasMuted,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelLarge,
             )
             Text(
-                text = formatPlayerTime(durationMs),
+                text = if (durationMs > 0L) "${formatPlayerTime((durationMs - displayPositionMs).coerceAtLeast(0L))} left" else "",
                 color = SlugYardPalette.OnCanvasMuted,
                 style = MaterialTheme.typography.labelMedium,
             )
@@ -498,114 +498,7 @@ private fun PlayerScrubber(
     }
 }
 
-/**
- * Pause-overlay synopsis face. A serif voice reads as editorial next to the sans-serif transport
- * chrome, and the generous line height keeps it legible from a couch.
- */
-private val PauseDescriptionTextStyle = TextStyle(
-    fontFamily = FontFamily.Serif,
-    fontWeight = FontWeight.Normal,
-    fontSize = 17.sp,
-    lineHeight = 25.sp,
-    letterSpacing = 0.15.sp,
-)
-
-/**
- * Paused chrome sits directly on video frames of unknown brightness, so every line gets a real
- * black stroke behind the fill rather than a drop shadow.
- */
-@Composable
-private fun OutlinedPlayerText(
-    text: String,
-    style: TextStyle,
-    modifier: Modifier = Modifier,
-    color: Color = Color.White,
-    outlineWidth: Float = 4.5f,
-    maxLines: Int = Int.MAX_VALUE,
-) {
-    Box(modifier = modifier) {
-        Text(
-            text = text,
-            style = style.copy(
-                color = Color.Black,
-                drawStyle = Stroke(width = outlineWidth, join = StrokeJoin.Round, cap = StrokeCap.Round),
-            ),
-            maxLines = maxLines,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = text,
-            style = style,
-            color = color,
-            maxLines = maxLines,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun PauseRatingRow(
-    imdbRating: Float?,
-    tmdbRating: Double?,
-    season: Int? = null,
-    episode: Int? = null,
-) {
-    val seasonEpisode = if (season != null && episode != null) {
-        "S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}"
-    } else {
-        null
-    }
-    val ratingBadges = buildList {
-        imdbRating?.takeIf { it > 0f }?.let { add("IMDb" to formatPlayerRating(it.toDouble())) }
-        tmdbRating?.takeIf { it > 0.0 }?.let { add("TMDB" to formatPlayerRating(it)) }
-    }
-    if (ratingBadges.isEmpty() && seasonEpisode == null) return
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        ratingBadges.forEach { (source, value) ->
-            PauseMetaBadge {
-                Text(
-                    source,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SlugYardPalette.Accent,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    "★ $value",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-        seasonEpisode?.let { label ->
-            PauseMetaBadge {
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PauseMetaBadge(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(Color.Black.copy(alpha = .58f))
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        content = content,
-    )
-}
-
 private fun formatPlayerRating(value: Double): String = String.format(Locale.US, "%.1f", value)
-
-private enum class ButtonEmphasis { PRIMARY, SECONDARY, SUBORDINATE }
 
 private fun String.cleanPlayerStreamLabel(): String =
     replace(Regex("[\\r\\n\\t]+"), " ")
@@ -625,150 +518,6 @@ private fun formatPlayerTime(millis: Long): String {
         String.format("%d:%02d:%02d", hours, minutes, seconds)
     } else {
         String.format("%d:%02d", minutes, seconds)
-    }
-}
-
-@Composable
-private fun PlayerIconButton(
-    icon: ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
-    emphasis: ButtonEmphasis,
-    focusRequester: FocusRequester? = null,
-    upFocusRequester: FocusRequester? = null,
-    downFocusRequester: FocusRequester? = null,
-    leftFocusRequester: FocusRequester? = null,
-    rightFocusRequester: FocusRequester? = null,
-) {
-    val interactions = remember { MutableInteractionSource() }
-    val focused by interactions.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (focused) 1.06f else 1f, animationSpec = tween(160), label = "$contentDescription focus scale")
-    val diameter = when (emphasis) {
-        ButtonEmphasis.PRIMARY -> 24.dp
-        ButtonEmphasis.SECONDARY -> 24.dp
-        ButtonEmphasis.SUBORDINATE -> 24.dp
-    }
-    val shape = RoundedCornerShape(SlugYardTvMetrics.ButtonCornerRadius)
-    val background = when {
-        focused && emphasis == ButtonEmphasis.PRIMARY -> Color.White
-        focused -> SlugYardPalette.Accent
-        emphasis == ButtonEmphasis.PRIMARY -> Color.White.copy(alpha = 0.92f)
-        else -> SlugYardPalette.SurfaceElevated.copy(alpha = 0.85f)
-    }
-    val tint = when {
-        focused && emphasis == ButtonEmphasis.PRIMARY -> Color(0xFF141414)
-        focused -> Color(0xFF141414)
-        emphasis == ButtonEmphasis.PRIMARY -> Color(0xFF141414)
-        else -> SlugYardPalette.OnCanvas
-    }
-
-    Box(
-        modifier = Modifier
-            .size(diameter)
-            .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
-            .then(
-                if (upFocusRequester != null || downFocusRequester != null || leftFocusRequester != null || rightFocusRequester != null) {
-                    Modifier.focusProperties {
-                        upFocusRequester?.let { up = it }
-                        downFocusRequester?.let { down = it }
-                        leftFocusRequester?.let { left = it }
-                        rightFocusRequester?.let { right = it }
-                    }
-                } else Modifier
-            )
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(shape)
-            .background(background, shape)
-            .border(
-                SlugYardTvMetrics.FocusRingWidth,
-                if (focused) SlugYardPalette.FocusRing else Color.Transparent,
-                shape,
-            )
-            .clickable(
-                interactionSource = interactions,
-                indication = null,
-                onClick = onClick,
-            )
-            .semantics { this.contentDescription = contentDescription; role = Role.Button },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(14.dp),
-        )
-    }
-}
-
-@Composable
-private fun PlayerLabeledIconButton(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    focusRequester: FocusRequester? = null,
-    upFocusRequester: FocusRequester? = null,
-    downFocusRequester: FocusRequester? = null,
-    leftFocusRequester: FocusRequester? = null,
-    rightFocusRequester: FocusRequester? = null,
-) {
-    val interactions = remember { MutableInteractionSource() }
-    val focused by interactions.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (focused) 1.05f else 1f, animationSpec = tween(160), label = "$label focus scale")
-    val shortLabel = label.take(18)
-    val shape = RoundedCornerShape(SlugYardTvMetrics.ButtonCornerRadius)
-
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier
-            .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
-            .then(
-                if (upFocusRequester != null || downFocusRequester != null || leftFocusRequester != null || rightFocusRequester != null) {
-                    Modifier.focusProperties {
-                        upFocusRequester?.let { up = it }
-                        downFocusRequester?.let { down = it }
-                        leftFocusRequester?.let { left = it }
-                        rightFocusRequester?.let { right = it }
-                    }
-                } else Modifier
-            )
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clickable(
-                interactionSource = interactions,
-                indication = null,
-                onClick = onClick,
-            )
-            .semantics { contentDescription = label; role = Role.Button }
-            .padding(horizontal = 2.dp, vertical = 1.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(24.dp)
-                .clip(shape)
-                .background(if (focused) Color.White else SlugYardPalette.SurfaceElevated.copy(alpha = 0.9f), shape)
-                .border(
-                    SlugYardTvMetrics.FocusRingWidth,
-                    if (focused) SlugYardPalette.FocusRing else Color.Transparent,
-                    shape,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (focused) Color(0xFF141414) else SlugYardPalette.OnCanvas,
-                modifier = Modifier.size(14.dp),
-            )
-        }
-        Text(
-            shortLabel,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (focused) Color.White else SlugYardPalette.OnCanvasMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

@@ -9,8 +9,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
-private const val HomePosterWidthDp = 176f
-private const val HomePosterHeightDp = 264f
+private const val HomePosterWidthDp = 116f
+private const val HomePosterHeightDp = 174f
 private const val HomeLandscapeAspect = 16f / 9f
 
 internal data class HomeArtworkRenderState(

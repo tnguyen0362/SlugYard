@@ -1,16 +1,14 @@
 package com.sluggyard.tv.ui.screens.player
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SkipLookupIdTest {
     @Test
-    fun `episode IMDb IDs are reduced to the series ID for skip providers`() {
-        assertEquals("tt1234567", normalizeSkipLookupId("tt1234567:2:4"))
-    }
-
-    @Test
-    fun `non IMDb provider IDs are preserved`() {
-        assertEquals("kitsu:987:2:4", normalizeSkipLookupId("kitsu:987:2:4"))
+    fun `an id the skip services know wins over a tmdb parent id`() {
+        assertEquals("tt1:2:9", pickSkipLookupId(listOf("tmdb:55", "tt1:2:9", null)))
+        assertEquals("kitsu:7:3", pickSkipLookupId(listOf("tmdb:55", "kitsu:7:3")))
+        assertNull(pickSkipLookupId(listOf("tmdb:55", "", null)))
     }
 }

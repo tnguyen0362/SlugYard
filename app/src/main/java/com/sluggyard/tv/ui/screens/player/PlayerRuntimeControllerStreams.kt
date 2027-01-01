@@ -758,6 +758,11 @@ internal fun PlayerRuntimeController.switchToPlaybackSource(handoff: PlaybackHan
     }
     val source = handoff.source
     val isTorrent = source.infoHash != null && !source.url.startsWith("http", ignoreCase = true)
+    // Track torrent identity for HTTP debrid playback too: mid-playback link relinking
+    // needs the hash/file/filename of the source actually playing, not the launch source.
+    currentInfoHash = source.infoHash
+    currentFileIdx = source.fileIndex
+    if (source.trackers.isNotEmpty()) currentTorrentSources = source.trackers
     switchToSourceStream(
         Stream(
             name = source.streamName ?: source.sourceId,
@@ -987,15 +992,24 @@ internal fun PlayerRuntimeController.loadEpisodesIfNeeded() {
         _uiState.update { it.copy(isLoadingEpisodes = false, episodesError = "Unable to identify this series") }
         return
     }
-    if (type !in listOf("series", "tv")) {
+    if (!PlayerNextEpisodeRules.isSeriesLikeContentType(type)) {
         _uiState.update { it.copy(isLoadingEpisodes = false, episodesError = "Episodes are unavailable for this title") }
         return
     }
     if (_uiState.value.episodesAll.isNotEmpty() || _uiState.value.isLoadingEpisodes) return
 
+    val lookup = PlayerMetaLookup.resolve(
+        contentId = id,
+        contentType = type,
+        parentId = parentId,
+        parentType = parentType,
+    )
+    val requestType = PlayerMetaLookup.catalogType(lookup?.type ?: type)
+    val requestId = lookup?.id ?: id
+
     scope.launch {
         _uiState.update { it.copy(isLoadingEpisodes = true, episodesError = null) }
-        val result = metaRepository.getMetaFromAllAddons(type = type, id = id)
+        val result = metaRepository.getMetaFromAllAddons(type = requestType, id = requestId)
             .first { it !is NetworkResult.Loading }
         when (result) {
             is NetworkResult.Success -> {
@@ -1618,14 +1632,36 @@ internal suspend fun PlayerRuntimeController.resolveDirectDebridStreamIfNeeded(
     }
 }
 
+private const val NEXT_EPISODE_COUNTDOWN_SEC = 5
+
 internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = false) {
-    val nextVideo = nextEpisodeVideo ?: return
     val type = contentType ?: return
     val state = _uiState.value
     val nextInfo = state.nextEpisode ?: return
+    // Season numbering throughout: some catalogs count episodes across the whole show.
+    val nextVideo = nextEpisodeVideo?.copy(season = nextInfo.season, episode = nextInfo.episode) ?: return
     if (!nextInfo.hasAired) return
     val activeAutoPlay = state.postPlayMode as? PostPlayMode.AutoPlay
     if (activeAutoPlay != null && (activeAutoPlay.searching || activeAutoPlay.countdownSec != null)) return
+
+    nextEpisodeHandler?.let { playInHost ->
+        // The screen that owns the player finds the source, with the same picker as a manual Play,
+        // and keeps track of which episode is on.
+        nextEpisodeAutoPlayJob?.cancel()
+        nextEpisodeAutoPlayJob = scope.launch {
+            if (!userInitiated) {
+                for (remaining in NEXT_EPISODE_COUNTDOWN_SEC downTo 1) {
+                    _uiState.update {
+                        it.copy(postPlayMode = PostPlayMode.AutoPlay(nextEpisode = nextInfo, countdownSec = remaining))
+                    }
+                    delay(1_000)
+                }
+            }
+            nextEpisodeAutoPlayJob = null
+            playInHost()
+        }
+        return
+    }
 
     val episodeForMode = state.nextEpisode ?: nextInfo
     _uiState.update {

@@ -67,7 +67,7 @@ class HomeArtworkPolicyTest {
 
     @Test
     fun `fractional density uses one rounded landscape size and cache key`() {
-        val size = homeLandscapeArtworkSize(density = 1.33125f)
+        val size = homeLandscapeArtworkSize(density = 1.33125f, heightDp = 264f)
 
         assertEquals(HomeArtworkPixelSize(width = 625, height = 351), size)
         assertEquals(
@@ -80,7 +80,7 @@ class HomeArtworkPolicyTest {
     fun `high-density landscape decode uses the card display size`() {
         assertEquals(
             HomeArtworkPixelSize(width = 1408, height = 792),
-            homeLandscapeArtworkSize(density = 3f),
+            homeLandscapeArtworkSize(density = 3f, heightDp = 264f),
         )
     }
 
@@ -88,7 +88,7 @@ class HomeArtworkPolicyTest {
     fun `portrait size rounds instead of truncating`() {
         assertEquals(
             HomeArtworkPixelSize(width = 234, height = 351),
-            homePortraitArtworkSize(density = 1.33125f),
+            homePortraitArtworkSize(density = 1.33125f, widthDp = 176f, heightDp = 264f),
         )
     }
 

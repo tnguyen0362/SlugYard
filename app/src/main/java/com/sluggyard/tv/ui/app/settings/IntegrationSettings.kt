@@ -20,6 +20,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
@@ -33,21 +35,81 @@ import com.sluggyard.tv.ui.app.debrid.DebridConnection
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun IntegrationsSettings(
-    facade: SettingsFacade,
-    traktAuth: TraktAuthState,
+internal fun DebridSettings(
     debridConnection: DebridConnection,
     onConnect: suspend (DebridService, String) -> Unit,
     onDisconnect: suspend (DebridService) -> Unit,
     onSelect: suspend (DebridService) -> Unit,
+    onOpenCloudFiles: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     var selectedService by remember { mutableStateOf<DebridService?>(null) }
     var apiKey by remember { mutableStateOf("") }
     var credentialError by remember { mutableStateOf<String?>(null) }
+    SettingsGroup("Your service") {
+        DebridService.entries.forEach { service ->
+            val connected = debridConnection.isConnected(service)
+            ActionRow(
+                service.label,
+                when {
+                    debridConnection.activeService == service -> "Connected and in use"
+                    connected -> "Connected. Choose it to use it instead."
+                    else -> "Enter the API key from your account page"
+                },
+                actionLabel = when {
+                    debridConnection.activeService == service -> "In use"
+                    connected -> "Use"
+                    else -> "Connect"
+                },
+            ) {
+                if (connected) {
+                    scope.launch { onSelect(service) }
+                } else {
+                    apiKey = ""
+                    credentialError = null
+                    selectedService = service
+                }
+            }
+            if (connected) {
+                ActionRow("Disconnect ${service.label}", "Removes the saved key from this profile.", "Disconnect") {
+                    // This row is about to disappear; move the cursor off it first.
+                    focusManager.moveFocus(FocusDirection.Up)
+                    scope.launch { onDisconnect(service) }
+                }
+            }
+        }
+        ActionRow("Cloud files", "Play files saved in your TorBox account", "Open", onClick = onOpenCloudFiles)
+    }
+    selectedService?.let { service ->
+        CredentialDialog(
+            title = "Connect ${service.label}",
+            apiKey = apiKey,
+            errorMessage = credentialError,
+            onApiKeyChanged = { apiKey = it; credentialError = null },
+            onConfirm = {
+                val value = credentialSubmissionValue(apiKey) ?: return@CredentialDialog
+                scope.launch {
+                    runCatching { onConnect(service, value) }
+                        .onSuccess {
+                            apiKey = ""
+                            credentialError = null
+                            selectedService = null
+                        }
+                        .onFailure { error -> credentialError = error.message ?: "Could not connect ${service.label}." }
+                }
+            },
+            onDismiss = { apiKey = ""; credentialError = null; selectedService = null },
+        )
+    }
+}
+
+@Composable
+internal fun TraktSettings(facade: SettingsFacade, traktAuth: TraktAuthState) {
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     var traktCode by remember { mutableStateOf<com.sluggyard.tv.data.remote.dto.trakt.TraktDeviceCodeResponseDto?>(null) }
     var traktMessage by remember { mutableStateOf<String?>(null) }
-
     val watchProgressSource by facade.traktSettings.watchProgressSource.collectAsState(
         initial = WatchProgressSource.TRAKT,
     )
@@ -69,13 +131,13 @@ internal fun IntegrationsSettings(
                 scope.launch { facade.setWatchProgressSource(source) }
             }
             Text(
-                "Trakt scrobbling stays active. This only chooses whether Home Continue Watching uses Trakt or SlugYard Sync.",
+                "Trakt keeps recording what you watch either way. This only picks where Continue watching comes from.",
                 style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                 color = com.sluggyard.tv.ui.design.SlugYardPalette.OnCanvasMuted,
             )
         }
         if (!traktAuth.isAuthenticated) {
-            ActionRow("Connect with Trakt", "Scan a QR code with your phone to link this device.") {
+            ActionRow("Connect with Trakt", "Scan a code with your phone to keep your watch history in sync.") {
                 scope.launch { facade.startTraktDeviceAuth().onSuccess { traktCode = it }.onFailure { traktMessage = it.message } }
             }
             traktCode?.let { code ->
@@ -129,18 +191,26 @@ internal fun IntegrationsSettings(
             }
         }
         traktMessage?.let { ValueRow("Trakt", it) }
-        if (traktAuth.isAuthenticated) ActionRow("Disconnect Trakt", "Remove the Trakt token for this profile.") { scope.launch { facade.disconnectTrakt() } }
+        if (traktAuth.isAuthenticated) ActionRow("Disconnect Trakt", "Remove the Trakt token for this profile.") {
+            focusManager.moveFocus(FocusDirection.Up)
+            scope.launch { facade.disconnectTrakt() }
+        }
     }
+}
+
+@Composable
+internal fun TmdbSettings(facade: SettingsFacade) {
+    val scope = rememberCoroutineScope()
     val tmdb by facade.tmdbSettings.collectAsState(initial = com.sluggyard.tv.domain.model.TmdbSettings())
-    SettingsGroup("TMDB") {
+    SettingsGroup("Artwork and info") {
         ToggleRow(
-            "Enable TMDB",
-            "Use The Movie Database for Home catalogs, artwork, and metadata.",
+            "Use TMDB",
+            "Adds the genre rows, artwork and details from The Movie Database.",
             tmdb.enabled,
         ) { scope.launch { facade.setTmdbEnabled(it) } }
         ToggleRow(
-            "Continue Watching artwork",
-            "Refresh Continue Watching posters from TMDB when artwork is missing or stale.",
+            "Refresh Continue watching artwork",
+            "Fills in missing or old pictures from TMDB.",
             tmdb.enrichContinueWatching && tmdb.enabled,
         ) { enabled ->
             scope.launch {
@@ -148,58 +218,6 @@ internal fun IntegrationsSettings(
                 facade.setTmdbEnrichContinueWatching(enabled)
             }
         }
-    }
-    SettingsGroup("Cloud / Debrid") {
-        Text(
-            "Connecting a provider in Cloud Manager turns debrid playback on automatically.",
-            style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-            color = com.sluggyard.tv.ui.design.SlugYardPalette.OnCanvasMuted,
-        )
-        DebridService.entries.forEach { service ->
-            val connected = debridConnection.isConnected(service)
-            ActionRow(
-                service.label,
-                if (connected) {
-                    "Connected${if (debridConnection.activeService == service) " and active" else ""}"
-                } else {
-                    "Connect in Cloud Manager"
-                },
-            ) {
-                if (connected) {
-                    scope.launch { onSelect(service) }
-                } else {
-                    apiKey = ""
-                    credentialError = null
-                    selectedService = service
-                }
-            }
-            if (connected) {
-                ActionRow("Remove ${service.label}", "Delete the saved credential for this profile.") {
-                    scope.launch { onDisconnect(service) }
-                }
-            }
-        }
-    }
-    selectedService?.let { service ->
-        CredentialDialog(
-            title = "Connect ${service.label}",
-            apiKey = apiKey,
-            errorMessage = credentialError,
-            onApiKeyChanged = { apiKey = it; credentialError = null },
-            onConfirm = {
-                val value = credentialSubmissionValue(apiKey) ?: return@CredentialDialog
-                scope.launch {
-                    runCatching { onConnect(service, value) }
-                        .onSuccess {
-                            apiKey = ""
-                            credentialError = null
-                            selectedService = null
-                        }
-                        .onFailure { error -> credentialError = error.message ?: "Could not connect ${service.label}." }
-                }
-            },
-            onDismiss = { apiKey = ""; credentialError = null; selectedService = null },
-        )
     }
 }
 

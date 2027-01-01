@@ -102,6 +102,8 @@ internal fun PlayerRuntimeController.skipInterval(interval: SkipInterval): Boole
         android.util.Log.w("PlayerRuntime", "Skip intro seek failed: ${failure.message}", failure)
         return false
     }
+    lastSkippedIntervalKey = interval.autoSkipKey()
+    lastSkippedIntervalAtMs = android.os.SystemClock.elapsedRealtime()
     _uiState.update { it.copy(activeSkipInterval = null, skipIntervalDismissed = true) }
     return true
 }
@@ -191,7 +193,7 @@ internal fun PlayerRuntimeController.resetPostPlayStateAfterPlaybackEnded() {
  * Surfaces the Up next / still-watching card at natural completion when it never
  * appeared during the credits window (no IntroDB outro, late duration, etc.).
  */
-private fun PlayerRuntimeController.forceShowPostPlayOverlayAtEnd() {
+internal fun PlayerRuntimeController.forceShowPostPlayOverlayAtEnd() {
     val state = _uiState.value
     val next = state.nextEpisode ?: return
     if (nextEpisodeVideo == null) return
@@ -255,8 +257,26 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
 /** Single libmpv progress sample: position, buffering, first-frame, tracks, post-play. */
 private fun PlayerRuntimeController.sampleMpvProgress() {
     val view = mpvView ?: return
-    val pos = view.currentPositionMs().coerceAtLeast(0L)
+    val timePos = view.timePosMsOrNull()
     val duration = view.durationMs().coerceAtLeast(0L)
+    val effectiveDuration = duration.takeIf { it > 0L } ?: lastKnownDuration
+    val wasEnded = _uiState.value.playbackEnded
+    val ended = PlayerNextEpisodeRules.resolveMpvPlaybackEnded(
+        eofReached = view.eofReachedNow(),
+        timePosMs = timePos,
+        durationMs = effectiveDuration,
+        wasEnded = wasEnded,
+        lastTimePosMs = lastMpvTimePosMs,
+    )
+    // Hold the last real timestamp when EOF drops time-pos. Coercing that miss
+    // to 0 rewinds the bar and clears playbackEnded on the next sample.
+    val pos = when {
+        timePos != null -> timePos
+        ended && lastMpvTimePosMs > 0L -> lastMpvTimePosMs
+        ended && effectiveDuration > 0L -> effectiveDuration
+        else -> lastMpvTimePosMs.takeIf { it > 0L } ?: 0L
+    }
+    if (timePos != null) lastMpvTimePosMs = timePos
     applyPendingMpvSeekIfNeeded(view = view, currentPositionMs = pos, durationMs = duration)
     val playingNow = view.isPlayingNow()
     val cacheBuffering = view.isPausedForCacheNow() || view.isCoreIdleNow()
@@ -294,8 +314,16 @@ private fun PlayerRuntimeController.sampleMpvProgress() {
     }
     val displayPosition = pendingPreviewSeekPosition ?: pos
     updatePlaybackTimeline(currentPosition = displayPosition, duration = duration)
-    val ended = duration > 0L && pos >= (duration - ENDED_TOLERANCE_MS)
-    val wasEnded = _uiState.value.playbackEnded
+    notePlaybackStarvation(
+        starving = firstFrameReady && playingNow && cacheBuffering && !ended,
+        userPaused = !playingNow
+    )
+    val stalled = mpvStall.sample(
+        positionMs = pos,
+        nowMs = android.os.SystemClock.elapsedRealtime(),
+        shouldBePlaying = firstFrameReady && !userPausedManually && !ended && (playingNow || view.eofReachedNow()),
+    )
+    if (stalled) recoverStalledMpv()
     _uiState.update { state ->
         state.copy(
             isPlaying = playingNow,
@@ -314,7 +342,7 @@ private fun PlayerRuntimeController.sampleMpvProgress() {
         updateMpvAvailableTracks()
     }
     updateActiveSkipInterval(pos)
-    evaluatePostPlayOverlayVisibility(positionMs = pos, durationMs = duration)
+    evaluatePostPlayOverlayVisibility(positionMs = pos, durationMs = effectiveDuration)
     if (ended && !wasEnded) {
         emitCompletionScrobbleStop(progressPercent = 99.5f)
         saveWatchProgress()
@@ -344,6 +372,11 @@ private fun PlayerRuntimeController.sampleExoProgress() {
         lastKnownDuration = duration
     }
     val displayPosition = pendingPreviewSeekPosition ?: pos
+    notePlaybackStarvation(
+        starving = hasRenderedFirstFrame && player.playWhenReady &&
+            player.playbackState == androidx.media3.common.Player.STATE_BUFFERING,
+        userPaused = !player.playWhenReady
+    )
     updatePlaybackTimeline(
         currentPosition = displayPosition,
         duration = duration.coerceAtLeast(0L),
@@ -781,7 +814,7 @@ private suspend fun PlayerRuntimeController.markEarlierEpisodesWatched(
         val now = System.currentTimeMillis()
         val rows = earlierEpisodes.mapNotNull { video ->
             val season = video.season ?: progress.season ?: return@mapNotNull null
-            val episode = video.episode ?: return@mapNotNull null
+            val episode = PlayerNextEpisodeRules.seasonLocalEpisode(metaVideos, video) ?: return@mapNotNull null
             if ((season to episode) in alreadyWatched) return@mapNotNull null
             WatchProgress(
                 contentId = showId,
@@ -1196,6 +1229,11 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
         is PlayerEvent.OnEpisodeAddonFilterSelected -> filterEpisodeStreamsByAddon(event.addonName)
         is PlayerEvent.OnEpisodeStreamSelected -> switchToEpisodeStream(event.stream)
         PlayerEvent.OnShowSourcesPanel -> showSourcesPanel()
+        PlayerEvent.OnAcceptStarvationFallback -> {
+            dismissStarvationFallbackOffer(snooze = false)
+            showSourcesPanel()
+        }
+        PlayerEvent.OnDismissStarvationFallback -> dismissStarvationFallbackOffer(snooze = true)
         PlayerEvent.OnDismissSourcesPanel -> dismissSourcesPanel()
         PlayerEvent.OnReloadSourceStreams -> loadSourceStreams(forceRefresh = true)
         is PlayerEvent.OnSourceAddonFilterSelected -> filterSourceStreamsByAddon(event.addonName)
@@ -1246,6 +1284,7 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
 }
 
 private fun PlayerRuntimeController.handlePlayPause() {
+    if (!isPlaybackCurrentlyPlaying() && resumeWithFreshPlayerIfStale()) return
     if (isUsingMpvEngine()) {
         handleMpvPlayPause()
     } else {
@@ -1257,6 +1296,7 @@ private fun PlayerRuntimeController.handlePlayPause() {
 private fun PlayerRuntimeController.handleMpvPlayPause() {
     if (isPlaybackCurrentlyPlaying()) {
         userPausedManually = true
+        notePlaybackStopped()
         setPlaybackPaused(true)
         stopProgressUpdates()
         stopWatchProgressSaving()
@@ -1264,6 +1304,7 @@ private fun PlayerRuntimeController.handleMpvPlayPause() {
         schedulePauseOverlay()
     } else {
         userPausedManually = false
+        clearPlaybackStopped()
         cancelPauseOverlay()
         setPlaybackPaused(false)
         startProgressUpdates()
@@ -1277,11 +1318,13 @@ private fun PlayerRuntimeController.handleExoPlayPause() {
     val player = _exoPlayer ?: return
     if (player.isPlaying) {
         userPausedManually = true
+        notePlaybackStopped()
         pauseStartTimeMs = System.currentTimeMillis()
         player.pause()
         schedulePauseOverlay()
     } else {
         userPausedManually = false
+        clearPlaybackStopped()
         cancelPauseOverlay()
         val pausedDuration = System.currentTimeMillis() - pauseStartTimeMs
         if (pauseStartTimeMs > 0L && pausedDuration > PlayerRuntimeController.LONG_PAUSE_THRESHOLD_MS) {
@@ -1587,6 +1630,7 @@ private fun PlayerRuntimeController.dismissTransientOverlay() {
 
 private fun PlayerRuntimeController.handleRetry() {
     hasRenderedFirstFrame = false
+    lastMpvTimePosMs = 0L
     hasRetriedCurrentStreamAfter416 = false
     playbackIssueReportRequestVersion.incrementAndGet()
     resetErrorRetryState()

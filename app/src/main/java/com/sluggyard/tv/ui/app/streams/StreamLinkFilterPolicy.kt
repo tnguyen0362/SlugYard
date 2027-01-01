@@ -13,6 +13,12 @@ object StreamLinkFilterPolicy {
         """\b(cam(?:rip)?|hdcam|telesync|telecine|tscam|screener|hdts|hd-?tc|r5)\b|\[\s*cam(?:rip)?\s*]""",
         RegexOption.IGNORE_CASE,
     )
+    /** "TS" alone also names a file type, so it counts only between a release's other tags. */
+    private val TELESYNC = Regex(
+        """\bhd[ ._-]ts\b|[ ._-](?:hd)?ts[ ._-]+(?:x26|h\.?26|hevc|avc|aac|ac3|xvid|line|v\d|\d{3,4}p)|\b(?:hqcam|dvdscr|bdscr|pre-?dvd(?:rip)?)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val NOT_THE_FILM = Regex("""\b(?:sample|trailer|teaser)\b""", RegexOption.IGNORE_CASE)
     // Avoid bare \bou\b / \bsbs\b alone — too many false positives. Prefer explicit 3D / Half forms.
     private val THREE_D = Regex(
         """\b(?:3[dD]|half[ ._-]?sbs|half[ ._-]?ou|hsbs|hou)\b|\[\s*3[dD]\s*]""",
@@ -32,8 +38,12 @@ object StreamLinkFilterPolicy {
     private val HEVC = Regex("""\b(?:hevc|h\.?265|x265)\b""", RegexOption.IGNORE_CASE)
     private val H264 = Regex("""\b(?:avc|h\.?264|x264)\b""", RegexOption.IGNORE_CASE)
 
-    fun allows(candidate: StreamCandidate, settings: StreamLinkFilterSettings): Boolean {
-        val text = releaseBlob(candidate)
+    /** [title] keeps a film's own name ("Cam", "Saw 3D") from being read as a quality tag. */
+    fun allows(candidate: StreamCandidate, settings: StreamLinkFilterSettings, title: String? = null): Boolean {
+        val blob = releaseBlob(candidate)
+        val text = if (title.isNullOrBlank()) blob else ReleaseTitleMatcher.withoutTitle(blob, title)
+        if (TELESYNC.containsMatchIn(text)) return false
+        if (!title.isNullOrBlank() && NOT_THE_FILM.containsMatchIn(text)) return false
         if (CAM_JUNK.containsMatchIn(text)) return false
         if (THREE_D.containsMatchIn(text)) return false
         if (VR.containsMatchIn(text)) return false
@@ -45,14 +55,21 @@ object StreamLinkFilterPolicy {
         return true
     }
 
-    fun filter(candidates: List<StreamCandidate>, settings: StreamLinkFilterSettings): List<StreamCandidate> =
-        candidates.filter { allows(it, settings) }
+    fun filter(
+        candidates: List<StreamCandidate>,
+        settings: StreamLinkFilterSettings,
+        title: String? = null,
+    ): List<StreamCandidate> = candidates.filter { allows(it, settings, title) }
 
-    fun filterGroups(groups: List<StreamGroup>, settings: StreamLinkFilterSettings): List<StreamGroup> =
+    fun filterGroups(
+        groups: List<StreamGroup>,
+        settings: StreamLinkFilterSettings,
+        title: String? = null,
+    ): List<StreamGroup> =
         groups.map { group ->
             when (val state = group.state) {
                 is StreamGroupState.Content -> {
-                    val kept = filter(state.streams, settings)
+                    val kept = filter(state.streams, settings, title)
                     group.copy(
                         state = when {
                             kept.isEmpty() && state.streams.isNotEmpty() -> StreamGroupState.Empty
@@ -84,7 +101,7 @@ object StreamLinkFilterPolicy {
             candidate.streamDescription.orEmpty(),
             candidate.metadataText.orEmpty(),
             candidate.sourceLabel,
-        ).joinToString(" ")
+        ).joinToString("\n")
 
     private fun allowsResolution(text: String, max: StreamLinkMaxResolution): Boolean =
         when (max) {

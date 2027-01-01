@@ -177,7 +177,10 @@ fun PlayerScreen(
         onBeforeExit?.invoke(timeline)
         viewModel.stopAndRelease()
         val completed = timeline.duration > 0L &&
-            (timeline.currentPosition.toFloat() / timeline.duration.toFloat()) >= WatchProgress.COMPLETED_THRESHOLD
+            com.sluggyard.tv.core.watchstate.WatchStatePolicy.isCompleted(
+                timeline.currentPosition.toDouble() / timeline.duration,
+                timeline.duration,
+            )
         onBackPress(uiState.currentVideoId, uiState.currentSeason, uiState.currentEpisode, uiState.streamAutoPlayMode != StreamAutoPlayMode.MANUAL, completed)
     }
     val exitPlayerFromError: () -> Unit = {
@@ -247,6 +250,8 @@ fun PlayerScreen(
             returnToDetailsFromEndPrompt()
         } else if (uiState.error != null) {
             exitPlayerFromError()
+        } else if (uiState.showStarvationFallbackOffer) {
+            viewModel.onEvent(PlayerEvent.OnDismissStarvationFallback)
         } else if (uiState.showAudioOverlay || uiState.showSubtitleOverlay) {
             viewModel.onEvent(PlayerEvent.OnDismissTransientOverlay)
         } else if (uiState.showStreamInfoOverlay) {
@@ -296,13 +301,15 @@ fun PlayerScreen(
         handleBackPress()
     }
 
-    LaunchedEffect(uiState.playbackEnded, uiState.error, uiState.pendingExitReason, shouldConfirmNextEpisodeOnEnd) {
+    LaunchedEffect(uiState.playbackEnded, uiState.error, uiState.pendingExitReason, shouldConfirmNextEpisodeOnEnd, uiState.postPlayMode) {
         val explicitReason = uiState.pendingExitReason
-        val shouldDispatchNatural = uiState.playbackEnded &&
-            uiState.error == null &&
-            uiState.postPlayMode?.blocksNaturalCompletion() != true &&
-            !shouldConfirmNextEpisodeOnEnd &&
-            explicitReason == null
+        val shouldDispatchNatural = shouldDispatchNaturalPlaybackEnd(
+            playbackEnded = uiState.playbackEnded,
+            hasError = uiState.error != null,
+            pendingExitReason = explicitReason,
+            postPlayMode = uiState.postPlayMode,
+            confirmNextEpisodeOnEnd = shouldConfirmNextEpisodeOnEnd,
+        )
         when {
             explicitReason == PlayerExitReason.StillWatchingPrompt -> {
                 viewModel.stopAndRelease()
@@ -799,6 +806,23 @@ fun PlayerScreen(
             )
         }
 
+        val showStarvationOffer = uiState.showStarvationFallbackOffer &&
+            uiState.error == null &&
+            endPromptEpisode == null &&
+            uiState.postPlayMode == null &&
+            !uiState.showLoadingOverlay &&
+            !uiState.showSourcesPanel &&
+            !uiState.showEpisodesPanel &&
+            !uiState.showAudioOverlay &&
+            !uiState.showSubtitleOverlay &&
+            !uiState.showStreamInfoOverlay
+        if (showStarvationOffer) {
+            StarvationFallbackOverlay(
+                onAccept = { viewModel.onEvent(PlayerEvent.OnAcceptStarvationFallback) },
+                onDismiss = { viewModel.onEvent(PlayerEvent.OnDismissStarvationFallback) },
+            )
+        }
+
         skipOverlay(
             uiState,
             PlayerSkipActions(
@@ -916,6 +940,7 @@ fun PlayerScreen(
             onSubtitles = { viewModel.onEvent(PlayerEvent.OnShowSubtitleOverlay) },
             onSpeed = { viewModel.onEvent(PlayerEvent.OnShowSpeedDialog) },
             onToggleAspectRatio = { viewModel.onEvent(PlayerEvent.OnToggleAspectRatio) },
+            onStartOver = { viewModel.onEvent(PlayerEvent.OnSeekTo(0L)) },
             onBack = { handleBackPress() },
         )
 
@@ -947,7 +972,8 @@ fun PlayerScreen(
                 !uiState.showAudioOverlay &&
                 !uiState.showSubtitleOverlay &&
                 !uiState.showSpeedDialog &&
-                uiState.postPlayMode == null,
+                uiState.postPlayMode == null &&
+                !shouldConfirmNextEpisodeOnEnd,
             enter = fadeIn(animationSpec = tween(200)),
             exit = fadeOut(animationSpec = tween(200))
         ) {
@@ -1945,6 +1971,22 @@ private fun LoadingIssueReportAction(
     }
 }
 
+
+/**
+ * Leave the player on a natural end only when nothing is asking the viewer
+ * what to do next. A visible Up next card and the end prompt both count.
+ */
+internal fun shouldDispatchNaturalPlaybackEnd(
+    playbackEnded: Boolean,
+    hasError: Boolean,
+    pendingExitReason: PlayerExitReason?,
+    postPlayMode: PostPlayMode?,
+    confirmNextEpisodeOnEnd: Boolean,
+): Boolean = playbackEnded &&
+    !hasError &&
+    pendingExitReason == null &&
+    !confirmNextEpisodeOnEnd &&
+    postPlayMode?.blocksNaturalCompletion() != true
 
 @Composable
 internal fun DialogButton(

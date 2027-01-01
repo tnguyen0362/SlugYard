@@ -16,6 +16,41 @@ object StreamPresentation {
         return listOfNotNull(source, size, seeds, language, audio, detail).joinToString(" · ")
     }
 
+    /** "4K Dolby Vision", "1080p": what the viewer gets, in words. Null when the release says nothing. */
+    fun qualityLabel(candidate: StreamCandidate): String? {
+        val text = listOfNotNull(candidate.title, candidate.detailLabel, candidate.filename, candidate.streamDescription)
+            .joinToString(" ")
+            .lowercase()
+        val resolution = when {
+            Regex("""\b(2160p?|4k|uhd)\b""").containsMatchIn(text) -> "4K"
+            Regex("""\b1440p?\b""").containsMatchIn(text) -> "1440p"
+            Regex("""\b(1080[pi]?|fhd)\b""").containsMatchIn(text) -> "1080p"
+            Regex("""\b720p?\b""").containsMatchIn(text) -> "720p"
+            Regex("""\b(480|576)p?\b""").containsMatchIn(text) -> "SD"
+            else -> null
+        }
+        val range = when {
+            Regex("""\b(dv|dovi|dolby[ ._-]?vision)\b""").containsMatchIn(text) -> "Dolby Vision"
+            Regex("""\bhdr(10)?(\+|plus)?\b""").containsMatchIn(text) -> "HDR"
+            else -> null
+        }
+        return listOfNotNull(resolution, range).joinToString(" ").takeIf { it.isNotBlank() }
+    }
+
+    /** Sort key for [qualityLabel], best first. */
+    fun qualityRank(candidate: StreamCandidate): Int {
+        val label = qualityLabel(candidate) ?: return 1
+        val resolution = when {
+            label.startsWith("4K") -> 50
+            label.startsWith("1440p") -> 40
+            label.startsWith("1080p") -> 30
+            label.startsWith("720p") -> 20
+            label.startsWith("SD") -> 10
+            else -> 1
+        }
+        return resolution + if ("Dolby" in label) 2 else if ("HDR" in label) 1 else 0
+    }
+
     /** Best-effort language / audio tag from title/detail for Sources rows. */
     fun languageHint(candidate: StreamCandidate): String? {
         val text = buildString {

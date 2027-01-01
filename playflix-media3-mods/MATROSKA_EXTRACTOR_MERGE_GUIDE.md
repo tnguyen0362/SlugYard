@@ -1,7 +1,9 @@
 # MatroskaExtractor Merge Guide: DV Vendored Additions
 
-Rebase target: Media3 1.10.1 stock `MatroskaExtractor.java`
-Source: `app/src/main/java/com/sluggyard/tv/core/player/dvmkv/MatroskaExtractor.java` (3,523 lines)
+Rebase target: Media3 1.11.1 stock `MatroskaExtractor.java` (done in the vendored copy).
+Source: `app/src/main/java/com/sluggyard/tv/core/player/dvmkv/MatroskaExtractor.java`
+
+The 1.11.1 rebase kept the Dolby Vision sample hook and took upstream's tracks-after-clusters seek (`maybeSeekForTracks`), chapter metadata, and HAGC supplemental-data handling. `handleBlockAdditionalData` runs the HAGC check and then the DV7 BlockAdditional path.
 
 ---
 

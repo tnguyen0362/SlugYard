@@ -21,7 +21,8 @@ class SettingsBoundaryTest {
         sourceRoot.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
             .forEach { file ->
-                val source = file.readText()
+                // Imports only: the Credits text is allowed to name the players.
+                val source = file.readLines().filter { it.startsWith("import ") }.joinToString("\n")
                 protectedImports.forEach { forbidden ->
                     assertFalse(
                         source.contains(forbidden),

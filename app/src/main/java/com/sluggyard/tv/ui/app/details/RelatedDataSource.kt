@@ -31,6 +31,34 @@ internal fun relatedParentTitleId(contentId: String): String {
     }
 }
 
+private const val RelatedFetchCount = 20
+
+/**
+ * Merges ranked lists so that titles several sources recommend come first, then each source's own
+ * best matches in turn (reciprocal rank fusion). Ties go to the earlier list.
+ */
+internal fun <T> fuseRelated(lists: List<List<T>>, id: (T) -> String): List<T> {
+    val scores = LinkedHashMap<String, Double>()
+    val items = HashMap<String, T>()
+    lists.forEach { list ->
+        list.distinctBy(id).forEachIndexed { rank, item ->
+            val key = id(item)
+            items.putIfAbsent(key, item)
+            scores[key] = (scores[key] ?: 0.0) + 1.0 / (rank + 10)
+        }
+    }
+    return scores.entries.sortedByDescending { it.value }.map { items.getValue(it.key) }
+}
+
+private suspend fun orEmpty(load: suspend () -> List<DetailsRelatedPoster>): List<DetailsRelatedPoster> =
+    try {
+        load()
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        emptyList()
+    }
+
 /**
  * True More Like This for rewrite Details — TMDB recommendations and/or Trakt related,
  * with navigation ids resolved toward IMDb (`tt…`) whenever possible for Cinemeta.
@@ -58,24 +86,18 @@ class RelatedDataSource(
         val lang = language?.takeIf { it.isNotBlank() } ?: settings.language.ifBlank { "en" }
         val parentId = relatedParentTitleId(contentId)
 
-        val loaded = when (source) {
-            MoreLikeThisSourcePreference.TRAKT ->
-                loadTrakt(type, parentId, maxItems).ifEmpty {
-                    if (settings.enabled && settings.useMoreLikeThis) {
-                        loadTmdb(type, parentId, lang, maxItems)
-                    } else {
-                        emptyList()
-                    }
-                }
-            MoreLikeThisSourcePreference.TMDB ->
-                if (settings.enabled && settings.useMoreLikeThis) {
-                    loadTmdb(type, parentId, lang, maxItems).ifEmpty {
-                        loadTrakt(type, parentId, maxItems)
-                    }
-                } else {
-                    loadTrakt(type, parentId, maxItems)
-                }
+        val useTmdb = settings.enabled && settings.useMoreLikeThis
+        // Ask both at once and let agreement decide; one being down just leaves the other.
+        val (fromTmdb, fromTrakt) = coroutineScope {
+            val tmdb = async { if (useTmdb) orEmpty { loadTmdb(type, parentId, lang, RelatedFetchCount) } else emptyList() }
+            val trakt = async { orEmpty { loadTrakt(type, parentId, RelatedFetchCount) } }
+            tmdb.await() to trakt.await()
         }
+        val preferred = if (source == MoreLikeThisSourcePreference.TMDB) fromTmdb else fromTrakt
+        val other = if (source == MoreLikeThisSourcePreference.TMDB) fromTrakt else fromTmdb
+        val loaded = fuseRelated(listOf(preferred, other), DetailsRelatedPoster::id)
+            .filterNot { it.id == parentId }
+            .take(maxItems)
         // Trakt related often omits image payloads; fill gaps from TMDB so MLT isn't blank tiles.
         return enrichMissingPosters(loaded)
     }

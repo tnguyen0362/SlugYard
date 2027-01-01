@@ -28,7 +28,9 @@ import com.sluggyard.tv.core.streamresolution.ManualStreamSelection
 import com.sluggyard.tv.ui.app.streams.toManualSelection
 import com.sluggyard.tv.core.streamresolution.PlaybackHandoff
 import com.sluggyard.tv.core.streamresolution.ResolvedPlaybackSource
+import com.sluggyard.tv.domain.model.Video
 import com.sluggyard.tv.ui.app.details.DetailsDataSource
+import com.sluggyard.tv.ui.screens.player.PlayerNextEpisodeRules
 import com.sluggyard.tv.ui.app.details.DetailsEpisode
 import com.sluggyard.tv.ui.app.details.DetailsLoadResult
 import com.sluggyard.tv.ui.app.data.PlaybackCheckpoint
@@ -72,8 +74,14 @@ private const val CHECKPOINT_POLL_INTERVAL_MS = 5_000L
 private const val NEXT_EPISODE_SEARCH_HARD_CAP_MS = 120_000L
 // A subtitle sweep must never leave the overlay on an endless spinner; bounded
 // fanout per addon plus this ceiling keeps the whole search under ~20s.
+private const val MAX_NEXT_EPISODE_SOURCE_ATTEMPTS = 4
+/** Dead sources replaced per title before the error is shown. */
+private const val MAX_SOURCE_RECOVERIES = 3
+private const val SOURCE_RECOVERY_SEARCH_MS = 12_000L
 private const val SUBTITLE_SEARCH_TIMEOUT_MS = 20_000L
-private const val SUBTITLE_HASH_TIMEOUT_MS = 6_000L
+// One hasher connection is allowed 8s. A 6s cap cancelled that attempt and the
+// null result was stored as the file identity, so OpenSubtitles never saw a hash.
+private const val SUBTITLE_HASH_TIMEOUT_MS = 20_000L
 private const val REWRITE_SUBTITLE_DIAGNOSTIC_TAG = "SubtitleDiag"
 
 private data class ActivePlaybackContext(
@@ -113,7 +121,14 @@ fun RetainedPlayerHost(
     // only inside LaunchedEffect races and can start with an empty stream URL.
     viewModel.configureLaunch(initialSource)
     viewModel.enableSubtitleMode()
-    val timeline by viewModel.playbackTimeline.collectAsState()
+    // Read only from effects and callbacks: reading it while composing would redraw the whole
+    // player, hidden panels included, on every progress tick.
+    val latestTimeline by viewModel.playbackTimeline.collectAsState()
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    // Artwork from browsing is dead weight during a film; give that memory to the video buffer.
+    LaunchedEffect(Unit) {
+        coil3.SingletonImageLoader.get(appContext).memoryCache?.let { it.trimToSize(it.maxSize / 4) }
+    }
     val playerState by viewModel.uiState.collectAsState()
     val initialContentId = entry.arguments?.getString("contentId").orEmpty()
         .ifBlank { entry.arguments?.getString("videoId").orEmpty() }
@@ -173,7 +188,6 @@ fun RetainedPlayerHost(
     val latestStreamBadgeRules by rememberUpdatedState(streamBadgeRules)
     val latestLinkFilters by rememberUpdatedState(linkFilters)
     var lastSavedPositionMs by remember(contentId, season, episode) { mutableLongStateOf(0L) }
-    val latestTimeline by rememberUpdatedState(timeline)
     val latestTitle by rememberUpdatedState(title)
     val latestPosterUrl by rememberUpdatedState(posterUrl)
     val scope = rememberCoroutineScope()
@@ -218,11 +232,16 @@ fun RetainedPlayerHost(
             val hashed = withTimeoutOrNull(SUBTITLE_HASH_TIMEOUT_MS) {
                 runCatching { OpenSubtitlesHasher.compute(playingSource.url, playingSource.requestHeaders) }.getOrNull()
             }
-            subtitleVideoInfo = SubtitleVideoInfo(
-                hash = hashed?.hash ?: playingSource.videoHash,
-                sizeBytes = hashed?.fileSize ?: playingSource.videoSizeBytes,
-                filename = playingSource.filename,
-            )
+            val knownHash = hashed?.hash ?: playingSource.videoHash?.takeIf { it.isNotBlank() }
+            // A timed-out or rejected hash is not an identity. Storing it skipped every
+            // later search for this URL, so the addon only got the IMDB id.
+            if (knownHash != null) {
+                subtitleVideoInfo = SubtitleVideoInfo(
+                    hash = knownHash,
+                    sizeBytes = hashed?.fileSize ?: playingSource.videoSizeBytes,
+                    filename = playingSource.filename,
+                )
+            }
             Log.d(
                 REWRITE_SUBTITLE_DIAGNOSTIC_TAG,
                 "video identity hash=${subtitleVideoInfo?.hash} size=${subtitleVideoInfo?.sizeBytes} " +
@@ -299,6 +318,35 @@ fun RetainedPlayerHost(
         }
     }
 
+    // The player catalog fetch can return no videos even when Details has the
+    // season list. Without a successor, the end-of-episode prompt never arms.
+    LaunchedEffect(addonId, parentId, parentType, season, episode) {
+        val addon = addonId ?: return@LaunchedEffect
+        val parent = parentId ?: return@LaunchedEffect
+        val type = parentType ?: return@LaunchedEffect
+        if (!PlayerNextEpisodeRules.isSeriesLikeContentType(type)) return@LaunchedEffect
+        if (season == null && episode == null) return@LaunchedEffect
+        when (val result = detailsDataSource.load(addon, type, parent)) {
+            is DetailsLoadResult.Ready -> {
+                val videos = result.state.seasons.flatMap { seasonRow ->
+                    seasonRow.episodes.map { episodeRow ->
+                        Video(
+                            id = episodeRow.id,
+                            title = episodeRow.title,
+                            released = episodeRow.released,
+                            thumbnail = episodeRow.thumbnailUrl,
+                            season = seasonRow.number,
+                            episode = episodeRow.playbackEpisodeNumber(seasonRow.number),
+                            overview = episodeRow.description,
+                        )
+                    }
+                }
+                viewModel.supplySeriesEpisodeList(videos)
+            }
+            is DetailsLoadResult.Unavailable -> Unit
+        }
+    }
+
     fun loadPlayerSources(
         requestType: String,
         requestId: String,
@@ -331,7 +379,7 @@ fun RetainedPlayerHost(
                 groups.collectLatest { next ->
                     // Badge regex packs must not run on main — that ANR'd Sources on Onn (~179% CPU).
                     val applied = withContext(Dispatchers.Default) {
-                        val filtered = StreamLinkFilterPolicy.filterGroups(next, latestLinkFilters)
+                        val filtered = StreamLinkFilterPolicy.filterGroups(next, latestLinkFilters, title)
                         StreamBadgeApplicator.apply(filtered, latestStreamBadgeRules)
                     }
                     secondaryState = secondaryState.copy(
@@ -353,6 +401,8 @@ fun RetainedPlayerHost(
     }
 
     fun openSources() {
+        // Choosing by hand beats the countdown to the next episode.
+        if (playerState.postPlayMode != null) viewModel.onEvent(PlayerEvent.OnDismissNextEpisodeCard)
         val episodeName = activeContext.episodeTitle
             ?: playerState.currentEpisodeTitle?.takeIf { it.isNotBlank() }
         val seasonEpisodeLabel = episodeLabel(season, episode)
@@ -374,6 +424,7 @@ fun RetainedPlayerHost(
     }
 
     fun openEpisodes() {
+        if (playerState.postPlayMode != null) viewModel.onEvent(PlayerEvent.OnDismissNextEpisodeCard)
         secondaryJob?.cancel()
         secondaryState = secondaryState.copy(
             panel = PlayerSecondaryPanel.EPISODES,
@@ -498,7 +549,7 @@ fun RetainedPlayerHost(
                         language = viewModel.contentLanguage(),
                         preferredSubtitleLanguage = playerState.subtitleStyle.preferredLanguage,
                         preferredAudioLayout = playerState.preferredAudioLayout,
-                    ),
+                    ).let { digitalReleaseLookup?.describe(it, selectedEpisode.id, selectedSeason, playEpisode) ?: it },
                     // Full collect finished above — probes settled; allow debrid download fallback.
                     allowUncachedFallback = true,
                     linkFilters = latestLinkFilters,
@@ -648,7 +699,7 @@ fun RetainedPlayerHost(
 
     fun playNextEpisode(): Boolean {
         val next = playerState.nextEpisode ?: return false
-        if (addonId == null || parentId == null || parentType == null) return false
+        if (episodeHandoffPreparing) return true
         // Keep preparing chrome up while we search — previously we only dismissed the
         // Up-next card, so Play next looked dead and left a blank gap until handoff.
         episodeHandoffPreparing = true
@@ -673,8 +724,11 @@ fun RetainedPlayerHost(
                     openSources()
                     return@launch
                 }
-                val candidate = selectAutoPlayCandidate(
+                // One dead source must not end the binge: fall through to the next best.
+                val rejectedIds = mutableSetOf<String>()
+                fun nextCandidate() = selectAutoPlayCandidate(
                     groups = groups,
+                    excludedCandidateIds = rejectedIds,
                     context = com.sluggyard.tv.ui.app.streams.StreamScoringEngine.Context(
                         title = activeContext.title,
                         contentType = "series",
@@ -686,25 +740,36 @@ fun RetainedPlayerHost(
                         language = viewModel.contentLanguage(),
                         preferredSubtitleLanguage = playerState.subtitleStyle.preferredLanguage,
                         preferredAudioLayout = playerState.preferredAudioLayout,
-                    ),
+                    ).let { digitalReleaseLookup?.describe(it, next.videoId, next.season, next.episode) ?: it },
                     allowUncachedFallback = true,
                     linkFilters = latestLinkFilters,
-                ) ?: run {
-                    episodeHandoffPreparing = false
-                    openSources()
-                    return@launch
+                )
+                var result: ManualResolutionResult? = null
+                while (result !is ManualResolutionResult.Ready &&
+                    rejectedIds.size < MAX_NEXT_EPISODE_SOURCE_ATTEMPTS
+                ) {
+                    val candidate = withContext(Dispatchers.Default) { nextCandidate() } ?: break
+                    rejectedIds += candidate.id
+                    result = try {
+                        manualResolution.prepare(
+                            candidate.toManualSelection(
+                                season = next.season,
+                                episode = next.episode,
+                                forceDebridForTorrent = !candidate.infoHash.isNullOrBlank(),
+                            ),
+                            configuredDebrid(),
+                        )
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        android.util.Log.w("SlugYardAutoPick", "next episode source failed id=${candidate.id}", failure)
+                        null
+                    }
                 }
-                when (val result = manualResolution.prepare(
-                    candidate.toManualSelection(
-                        season = next.season,
-                        episode = next.episode,
-                        forceDebridForTorrent = !candidate.infoHash.isNullOrBlank(),
-                    ),
-                    configuredDebrid(),
-                )) {
+                when (val settledResult = result) {
                     is ManualResolutionResult.Ready -> {
                         val handoff = PlaybackHandoff(
-                            source = result.source,
+                            source = settledResult.source,
                             contentId = next.videoId,
                             contentType = "series",
                             title = activeContext.title,
@@ -715,7 +780,7 @@ fun RetainedPlayerHost(
                             parentId = parentId,
                             parentType = parentType,
                         )
-                        playingSource = result.source
+                        playingSource = settledResult.source
                         activeContext = activeContext.copy(
                             contentId = next.videoId,
                             season = next.season,
@@ -727,6 +792,7 @@ fun RetainedPlayerHost(
                     }
                     is ManualResolutionResult.Unavailable,
                     is ManualResolutionResult.Failed,
+                    null,
                     -> {
                         episodeHandoffPreparing = false
                         openSources()
@@ -741,6 +807,95 @@ fun RetainedPlayerHost(
             }
         }
         return true
+    }
+
+    androidx.compose.runtime.SideEffect { viewModel.setNextEpisodeHandler(::playNextEpisode) }
+    DisposableEffect(viewModel) { onDispose { viewModel.setNextEpisodeHandler(null) } }
+
+    // A source that dies (at start or halfway) is replaced by the next best one at the same spot.
+    // The player has already used up its own retries by the time it reports an error.
+    var recoveringSource by remember { mutableStateOf(false) }
+    val deadSourceKeys = remember(contentId, season, episode) { mutableSetOf<String>() }
+    LaunchedEffect(playerState.error) {
+        if (playerState.error == null || recoveringSource) return@LaunchedEffect
+        if (contentId.isBlank() || contentId.startsWith("torbox-cloud")) return@LaunchedEffect
+        if (deadSourceKeys.size >= MAX_SOURCE_RECOVERIES) return@LaunchedEffect
+        deadSourceKeys += playingSource.infoHash?.lowercase() ?: playingSource.url
+        recoveringSource = true
+        val resumeAt = maxOf(latestTimeline.currentPosition, lastSavedPositionMs, 0L)
+        try {
+            var groups = emptyList<StreamGroup>()
+            withTimeoutOrNull(SOURCE_RECOVERY_SEARCH_MS) {
+                streamsDataSource.streamGroups(
+                    type = contentType,
+                    id = contentId,
+                    configuredDebrid = configuredDebrid(),
+                ).collect { groups = it }
+            }
+            val rejectedIds = groups
+                .flatMap { (it.state as? com.sluggyard.tv.ui.app.streams.StreamGroupState.Content)?.streams.orEmpty() }
+                .filter { (it.infoHash?.lowercase() ?: it.directUrl) in deadSourceKeys }
+                .mapTo(mutableSetOf()) { it.id }
+            repeat(MAX_NEXT_EPISODE_SOURCE_ATTEMPTS) {
+                val candidate = withContext(Dispatchers.Default) {
+                    selectAutoPlayCandidate(
+                        groups = groups,
+                        excludedCandidateIds = rejectedIds,
+                        context = com.sluggyard.tv.ui.app.streams.StreamScoringEngine.Context(
+                            title = activeContext.title,
+                            contentType = contentType,
+                            genres = viewModel.contentGenres()
+                                ?.split(',')
+                                ?.map { it.trim() }
+                                ?.filter { it.isNotEmpty() }
+                                .orEmpty(),
+                            language = viewModel.contentLanguage(),
+                            preferredSubtitleLanguage = playerState.subtitleStyle.preferredLanguage,
+                            preferredAudioLayout = playerState.preferredAudioLayout,
+                        ).let { digitalReleaseLookup?.describe(it, contentId, season, episode) ?: it },
+                        linkFilters = latestLinkFilters,
+                    )
+                } ?: return@LaunchedEffect
+                rejectedIds += candidate.id
+                val ready = try {
+                    manualResolution.prepare(
+                        candidate.toManualSelection(
+                            season = season,
+                            episode = episode,
+                            forceDebridForTorrent = !candidate.infoHash.isNullOrBlank(),
+                        ),
+                        configuredDebrid(),
+                    ) as? ManualResolutionResult.Ready
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                } ?: return@repeat
+                android.util.Log.i("SlugYardAutoPick", "recovered from dead source with id=${candidate.id} at=$resumeAt")
+                playingSource = ready.source
+                lastSavedPositionMs = 0L
+                viewModel.onEvent(
+                    PlayerEvent.OnPlaybackSourceSelected(
+                        PlaybackHandoff(
+                            source = ready.source,
+                            contentId = contentId,
+                            contentType = contentType,
+                            title = title,
+                            season = season,
+                            episode = episode,
+                            episodeTitle = activeContext.episodeTitle,
+                            addonId = addonId,
+                            parentId = parentId,
+                            parentType = parentType,
+                            resumePositionMs = resumeAt,
+                        ),
+                    ),
+                )
+                return@LaunchedEffect
+            }
+        } finally {
+            recoveringSource = false
+        }
     }
 
     LaunchedEffect(contentId, contentType, season, episode) {
@@ -930,7 +1085,12 @@ fun RetainedPlayerHost(
         diagnosticsOverlay = { state, actions ->
             PlayerDiagnosticsOverlay(state = state, actions = actions)
         },
-        subtitleTimingOverlay = { state, positionMs, actions ->
+        subtitleTimingOverlay = { state, _, actions ->
+            val positionMs = if (state.showSubtitleTimingDialog) {
+                viewModel.playbackTimeline.collectAsState().value.currentPosition
+            } else {
+                0L
+            }
             PlayerSubtitleTimingOverlay(
                 state = state,
                 currentPositionMs = positionMs,
@@ -940,8 +1100,16 @@ fun RetainedPlayerHost(
         systemOverlay = { state, actions ->
             PlayerSystemOverlay(state = state, actions = actions)
         },
-        playbackPositionMs = timeline.currentPosition,
     )
+        if (recoveringSource) {
+            BackHandler(onBack = onBack)
+            PlayPreparingSurface(
+                artUrl = playPreparingArtUrl(playerState.backdrop, activeContext.posterUrl),
+                contentId = contentId,
+                title = activeContext.title.ifBlank { title },
+                statusMessage = "That source stopped. Switching to the next best one.",
+            )
+        }
         if (episodeHandoffPreparing) {
             BackHandler {
                 secondaryJob?.cancel()

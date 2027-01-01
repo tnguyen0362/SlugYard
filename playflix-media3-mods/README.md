@@ -6,7 +6,7 @@ This directory contains modified/new source files for the PlayFlix fork of Media
 
 These modifications are designed to be applied to a fork of:
 - **Repository:** `https://github.com/androidx/media`
-- **Tag:** `1.10.1`
+- **Tag:** `1.11.1`
 
 ## Directory Structure
 
@@ -31,7 +31,7 @@ Each subdirectory corresponds to a Media3 module:
 
 ## Applying Modifications
 
-1. Fork `androidx/media` at tag `1.10.1`
+1. Fork `androidx/media` at tag `1.11.1`
 2. Apply `.patch` files to existing stock files
 3. Copy new source files into corresponding module directories
 4. Build the modified AARs

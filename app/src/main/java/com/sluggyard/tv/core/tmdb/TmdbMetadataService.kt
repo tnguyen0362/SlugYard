@@ -535,13 +535,9 @@ class TmdbMetadataService(
             }
             val raw = recommendations?.results.orEmpty().filter { it.id > 0 }
             val languageCode = lang.substringBefore("-")
-            val sorted = raw.sortedWith(
-                compareByDescending<TmdbRecommendationResult> {
-                    it.originalLanguage?.equals(languageCode, ignoreCase = true) == true
-                }
-                    .thenByDescending { it.voteCount ?: 0 }
-                    .thenByDescending { it.voteAverage ?: 0.0 }
-            )
+            // TMDB returns the closest matches first. Re-sorting by votes turned this into a list
+            // of popular titles that were only loosely similar.
+            val sorted = raw
             val qualityFiltered = sorted.filter { rec ->
                 val voteCount = rec.voteCount ?: 0
                 val voteAverage = rec.voteAverage ?: 0.0

@@ -299,9 +299,14 @@ class DefaultSupabaseDataGateway(
             is PullValue.Rows -> result.value
             is PullValue.Failed -> return@withSession result.result
         }
+        // Served by a separate function. If that is down, progress and lists must still sync.
         val providerCredentials = when (val result = getProviderCredentials(userId)) {
             is PullValue.Rows -> result.value
-            is PullValue.Failed -> return@withSession result.result
+            is PullValue.Failed -> if (result.result == SyncResult.SessionExpired) {
+                return@withSession result.result
+            } else {
+                emptyList()
+            }
         }
         SyncResult.Success(
             RemoteSnapshot(

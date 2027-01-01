@@ -42,8 +42,8 @@ import com.sluggyard.tv.ui.design.SlugYardTvMetrics
 import kotlinx.coroutines.launch
 
 private enum class AddonsListFilter(val label: String) {
-    Installed("Installed"),
-    Community("Community addons"),
+    Installed("Addons on this TV"),
+    Community("Add more"),
 }
 
 private data class AddonCardModel(
@@ -92,7 +92,7 @@ internal fun AddonsSettings(
                     AddonsListFilter.Installed -> "No installed catalog or subtitle addons."
                     AddonsListFilter.Community -> "No community addons available."
                 },
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyMedium,
                 color = SlugYardPalette.OnCanvasMuted,
             )
         } else {
@@ -113,12 +113,12 @@ internal fun AddonsSettings(
                                 }
                             }.onSuccess {
                                 statusMessage = if (card.installed) {
-                                    "Uninstalled ${card.name}."
+                                    "Removed ${card.name}."
                                 } else {
-                                    "Installed ${card.name}."
+                                    "Added ${card.name}."
                                 }
                             }.onFailure {
-                                statusMessage = it.message ?: "Addon action failed."
+                                statusMessage = it.message ?: "That did not work. Try again."
                             }
                             busyUrl = null
                         }
@@ -140,56 +140,13 @@ private fun AddonsFilterRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AddonsListFilter.entries.forEach { filter ->
-            FilterChip(
+            TvButton(
                 label = filter.label,
-                selected = listFilter == filter,
                 onClick = { onSelect(filter) },
+                style = ButtonStyle.Ghost,
+                selected = listFilter == filter,
             )
         }
-    }
-}
-
-@Composable
-private fun FilterChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(SlugYardTvMetrics.PillCornerRadius)
-    Box(
-        modifier = Modifier
-            .background(
-                when {
-                    focused -> Color.White.copy(alpha = 0.12f)
-                    selected -> Color.White.copy(alpha = 0.08f)
-                    else -> SlugYardPalette.SurfaceElevated
-                },
-                shape,
-            )
-            .border(
-                width = SlugYardTvMetrics.FocusRingWidth,
-                color = when {
-                    focused -> SlugYardPalette.FocusRing
-                    selected -> SlugYardPalette.Accent.copy(alpha = 0.65f)
-                    else -> SlugYardPalette.Divider
-                },
-                shape,
-            )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = onClick,
-            )
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.titleMedium,
-            color = SlugYardPalette.OnCanvas,
-            fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
-        )
     }
 }
 
@@ -203,7 +160,7 @@ private fun AddonCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF1C1A2B), shape)
+            .background(SlugYardPalette.Surface, shape)
             .border(1.dp, SlugYardPalette.Divider.copy(alpha = 0.55f), shape)
             .padding(18.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -219,8 +176,8 @@ private fun AddonCard(
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
                     model.name,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
                     color = SlugYardPalette.OnCanvas,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -230,18 +187,18 @@ private fun AddonCard(
                     Text(
                         if (version.startsWith("v", ignoreCase = true)) version else "v.$version",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFFB7B0C8),
+                        color = SlugYardPalette.OnCanvasMuted,
                     )
                 }
             }
             Text(
                 model.categoryLine,
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color(0xFFB7A4E0),
+                color = SlugYardPalette.OnCanvasMuted,
             )
             Text(
                 model.description,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyMedium,
                 color = SlugYardPalette.OnCanvasMuted,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
@@ -249,10 +206,10 @@ private fun AddonCard(
         }
         TvButton(
             label = when {
-                busy && model.installed -> "Removing…"
-                busy -> "Installing…"
-                model.installed -> "Uninstall"
-                else -> "Install"
+                busy && model.installed -> "Removing"
+                busy -> "Adding"
+                model.installed -> "Remove"
+                else -> "Add"
             },
             onClick = onPrimaryAction,
             enabled = !busy,
@@ -266,7 +223,7 @@ private fun AddonIcon(logoUrl: String?, name: String) {
     val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = Modifier
-            .size(72.dp)
+            .size(52.dp)
             .background(SlugYardPalette.SurfaceElevated, shape)
             .border(1.dp, SlugYardPalette.Divider, shape),
         contentAlignment = Alignment.Center,
@@ -276,7 +233,7 @@ private fun AddonIcon(logoUrl: String?, name: String) {
                 model = logoUrl,
                 contentDescription = name,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.size(72.dp),
+                modifier = Modifier.size(52.dp),
             )
         } else {
             Text(
@@ -314,7 +271,7 @@ private fun playFlixPackCard(installed: Boolean): AddonCardModel =
         manifestUrl = SlugYardCommunitySourcePolicy.PLAYFLIX_PACK_ID,
         name = SlugYardCommunitySourcePolicy.PLAYFLIX_DISPLAY_NAME,
         version = SlugYardCommunitySourcePolicy.PLAYFLIX_DISPLAY_VERSION,
-        categoryLine = "Movie & Series streams",
+        categoryLine = "Movies and shows",
         description = SlugYardCommunitySourcePolicy.PLAYFLIX_DISPLAY_DESCRIPTION,
         logoUrl = null,
         showLogo = true,

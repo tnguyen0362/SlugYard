@@ -7,6 +7,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.AudioSink.AudioSinkConfig
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 
 /**
@@ -37,10 +38,12 @@ internal class PlaybackSpeedAwareAudioSink(
         super.setListener(listener)
     }
 
-    override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
+    override fun configure(audioSinkConfig: AudioSinkConfig) {
+        // Media3 1.11.1 made configure(Format, ...) final. It forwards here.
+        val inputFormat = audioSinkConfig.format
         currentInputFormat = inputFormat
         markPcmFallbackIfNeeded(inputFormat, playbackSpeed)
-        super.configure(inputFormat, specifiedBufferSize, outputChannels)
+        super.configure(audioSinkConfig)
     }
 
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {

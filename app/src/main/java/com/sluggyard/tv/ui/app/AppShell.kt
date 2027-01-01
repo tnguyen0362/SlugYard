@@ -28,7 +28,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -289,13 +292,25 @@ class AppGraph(
     private val communityProvisioner = CommunityAddonProvisioner(gateway, registry)
     private val _communityProvisioningReport = MutableStateFlow<CommunityProvisioningReport?>(null)
     val communityProvisioningReport: StateFlow<CommunityProvisioningReport?> = _communityProvisioningReport
+    private val releasedTitleFilter = digitalReleaseLookup?.let { lookup ->
+        com.sluggyard.tv.ui.app.streams.ReleasedTitleFilter(
+            status = { id, type -> lookup.movieStatus(contentId = id, contentType = type) },
+        )
+    }
+
+    /** The release filter, or null when the viewer turned "Hide unreleased titles" off. */
+    suspend fun activeReleasedTitleFilter() =
+        releasedTitleFilter?.takeIf { homeSettings.settings.firstValue().hideUnreleased }
+
     val homeDataSource = HomeDataSource(
         registrySnapshot = { registry.state.firstValue() },
         gateway = gateway,
         settingsSnapshot = { homeSettings.settings.firstValue() },
+        releasedTitles = releasedTitleFilter,
         tmdbCatalogRequests = {
             val metaAddonId = resolveMetadataAddonId(registry.state.firstValue())
-            tmdbHomeDataSource?.catalogRequests().orEmpty().map { request ->
+            val hideUnreleased = homeSettings.settings.firstValue().hideUnreleased
+            tmdbHomeDataSource?.catalogRequests(hideUnreleased).orEmpty().map { request ->
                 CatalogRequest(
                     key = request.key,
                     title = request.title,
@@ -344,6 +359,7 @@ class AppGraph(
     val searchDataSource = com.sluggyard.tv.ui.app.search.SearchDataSource(
         registrySnapshot = { registry.state.firstValue() },
         gateway = gateway,
+        releasedTitles = { activeReleasedTitleFilter() },
     )
     val manualResolution = debridRuntime.manualResolution
 
@@ -678,7 +694,9 @@ fun AppShell(
             val playbackKey = it.arguments?.getString("playbackKey").orEmpty()
             val source = graph.playbackSource(playbackKey)
             if (source == null) {
-                PlaybackExpiredScreen(onBack = { navController.popBackStack() })
+                // Android closed the app while the TV was off and restored this screen without its
+                // link. Home opens on Continue watching, one press from the same spot.
+                LaunchedEffect(Unit) { navController.popBackStack("app_root", inclusive = false) }
             } else {
                 RetainedPlayerHost(
                     entry = it,
@@ -729,16 +747,6 @@ private object PlayerRoute {
 }
 
 @Composable
-private fun PlaybackExpiredScreen(onBack: () -> Unit) {
-    Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black),
-        contentAlignment = Alignment.Center,
-    ) {
-        OutlinedButton(onClick = onBack) { Text("Playback session expired") }
-    }
-}
-
-@Composable
 private fun AppContent(
     graph: AppGraph,
     settingsFacade: SettingsFacade,
@@ -782,7 +790,6 @@ private fun AppContent(
             addAll(nextUpSeeds.mapNotNull { it.contentId.takeIf(String::isNotBlank) })
             addAll(localCompletionSeeds.map { it.showId })
         }.distinct()
-        nextUpEpisodeOrder = emptyMap()
         // Bounded: only resolve order for the most recent seed shows, fail-open per show.
         showIds.take(MaxNextUpOrderResolutions).forEach { showId ->
             launch {
@@ -848,7 +855,6 @@ private fun AppContent(
     val tmdbSettings by settingsFacade.tmdbSettings.collectAsState(initial = com.sluggyard.tv.domain.model.TmdbSettings())
     // Focus polish defaults — not user-facing settings (smooth scroll-into-view on;
     // horizontal D-pad hold uses the standard throttle, not the "fast" 48ms gate).
-    val smoothFocusMovement = true
     val fastHorizontalNavigation = false
     val playerSettings by settingsFacade.playerSettings.collectAsState(
         initial = com.sluggyard.tv.data.local.PlayerSettings(),
@@ -869,12 +875,17 @@ private fun AppContent(
     // and back -- HomeScreen itself is fully disposed/recomposed on that round trip since
     // only one destination branch renders at a time.
     val homeRowScrollStates = remember { mutableMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
-    val homeHeroIndexState = remember { mutableStateOf(0) }
-    val homeLastHeroKeyState = remember { mutableStateOf<String?>(null) }
-    val browseRowScrollStates = remember { mutableMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
-    val browseHeroIndexState = remember { mutableStateOf(0) }
-    val browseLastHeroKeyState = remember { mutableStateOf<String?>(null) }
-    var heroEnrichments by remember { mutableStateOf<Map<String, HeroEnrichment>>(emptyMap()) }
+    val searchSession = remember { com.sluggyard.tv.ui.app.search.SearchSession() }
+    val homeFocusMemory = remember { com.sluggyard.tv.ui.app.home.HomeFocusMemory() }
+    val browseRowScrollStates = remember {
+        BrowseFilter.entries.associateWith { mutableMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
+    }
+    val browseFocusMemory = remember {
+        BrowseFilter.entries.associateWith { com.sluggyard.tv.ui.app.home.HomeFocusMemory() }
+    }
+    val myListGridState = remember { androidx.compose.foundation.lazy.grid.LazyGridState() }
+    val spotlightCache = remember { mutableMapOf<String, com.sluggyard.tv.ui.app.home.HomeSpotlight>() }
+    var myListMenuPoster by remember { mutableStateOf<HomePoster?>(null) }
     var continueWatchingTmdbPosters by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     val communityProvisioningReport by graph.communityProvisioningReport.collectAsState()
     var detailsState by remember { mutableStateOf<DetailsState?>(null) }
@@ -890,13 +901,17 @@ private fun AppContent(
     var streamMessage by remember { mutableStateOf<String?>(null) }
     var autoPickFinishedFor by remember { mutableStateOf<String?>(null) }
     var autoPickRejectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // Transient resolution failures (still-downloading, timeouts, network errors) exclude the
+    // stream only for a cooldown — unlike subtitle-probe rejections, which are permanent for
+    // the session because file content doesn't change. A TorBox re-download finishes minutes
+    // later and the proven-good stream must become pickable again.
+    var autoPickTransientRejections by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var profileBridgeReady by remember { mutableStateOf(false) }
     var homeReloadNonce by remember { mutableStateOf(0) }
     var streamResolutionJob by remember { mutableStateOf<Job?>(null) }
     var resolvingCandidateId by remember { mutableStateOf<String?>(null) }
     var continueWatchingMenuPoster by remember { mutableStateOf<HomePoster?>(null) }
     var continueWatchingFocusNonce by remember { mutableStateOf(0) }
-    var suppressHomeHeroFocusRestore by remember { mutableStateOf(false) }
     var navigationRoot by remember { mutableStateOf<RootDestination>(RootDestination.Home) }
     // Who's watching / splash flags are owned by AppShell so retained-player navigation
     // (which disposes app_root) cannot reset them and force Profiles again.
@@ -1129,18 +1144,23 @@ private fun AppContent(
     // Every persistent header control owns an explicit Down target. The content surfaces own their
     // return focus and vertical row graph, so header traversal does not fall back to geometry.
     val homeContentFocusRequester = remember { FocusRequester() }
-    val homeHeaderFocusRequester = remember { FocusRequester() }
+    val railFocusRequester = remember { FocusRequester() }
+    var railFocused by remember { mutableStateOf(false) }
     val profilesContentFocusRequester = remember { FocusRequester() }
     val settingsContentFocusRequester = remember { FocusRequester() }
     val cloudManagerFocusRequester = remember { FocusRequester() }
-    val settingsHeaderFocusRequester = remember { FocusRequester() }
-    val cloudHeaderFocusRequester = remember { FocusRequester() }
     val detailsContentFocusRequester = remember { FocusRequester() }
     val streamsContentFocusRequester = remember { FocusRequester() }
     val watchHubContentFocusRequester = remember { FocusRequester() }
     val searchContentFocusRequester = remember { FocusRequester() }
-    val searchHeaderFocusRequester = remember { FocusRequester() }
-    var homeInitialFocusRequested by remember { mutableStateOf(false) }
+    val showRail = destination is RootDestination.Home ||
+        destination is RootDestination.Search ||
+        destination is RootDestination.Browse ||
+        destination is RootDestination.Settings ||
+        destination is RootDestination.CloudManager
+    fun focusRail() {
+        runCatching { railFocusRequester.requestFocus() }
+    }
     var profilesReturnDestination by remember { mutableStateOf<RootDestination>(RootDestination.Home) }
 
     LaunchedEffect(graph) {
@@ -1150,6 +1170,16 @@ private fun AppContent(
 
     // Who's watching is mandatory on cold start — do not re-apply effectiveProfileId
     // after the user picks (that used to overwrite the choice when rememberLastProfile=false).
+
+    // Nobody to choose between: go straight in.
+    LaunchedEffect(profileBridgeReady, needsStartupProfilePick, profiles.profiles.size) {
+        if (!profileBridgeReady || !needsStartupProfilePick) return@LaunchedEffect
+        val only = profiles.profiles.singleOrNull() ?: return@LaunchedEffect
+        graph.selectProfile(only.id)
+        onNeedsStartupProfilePickChange(false)
+        onHomeSplashVisibleChange(true)
+        openRoot(RootDestination.Home)
+    }
 
     LaunchedEffect(needsStartupProfilePick) {
         if (needsStartupProfilePick && destination !is RootDestination.Profiles) {
@@ -1181,13 +1211,18 @@ private fun AppContent(
         }
     }
 
+    // Back always means one step out: screen -> side menu -> Home -> leave the app.
     BackHandler(
         enabled = when {
             needsStartupProfilePick && destination is RootDestination.Profiles -> false
-            destination is RootDestination.Home -> false
+            destination is RootDestination.Home -> !railFocused && !homeSplashVisible
             else -> true
         },
     ) {
+        if (showRail && routeStack.size <= 1 && !railFocused) {
+            focusRail()
+            return@BackHandler
+        }
         streamResolutionJob?.cancel()
         streamResolutionJob = null
         resolvingCandidateId = null
@@ -1264,19 +1299,7 @@ private fun AppContent(
     val rawHomeState = remember(catalogState, cwRows) {
         catalogState.toScreenState(cwRows)
     }
-    // Catalog rows can transiently flicker load state as later refinements arrive, which would
-    // otherwise flip the computed hero to null for a frame and force-recreate the hero panel
-    // (losing its focus/scroll handoff). Stick with the last real hero across those blips.
-    var stickyHero by remember { mutableStateOf<com.sluggyard.tv.ui.app.home.Hero?>(null) }
-    if (rawHomeState.hero != null) stickyHero = rawHomeState.hero
-    val baseHomeState = if (rawHomeState.hero == null && stickyHero != null) {
-        rawHomeState.copy(hero = stickyHero)
-    } else {
-        rawHomeState
-    }
-    val heroCandidateKey = baseHomeState.heroCandidates.joinToString(separator = "|") { hero ->
-        "${hero.addonId}:${hero.contentType}:${hero.id}"
-    }
+    val baseHomeState = rawHomeState
     val communityStatusMessage = communityProvisioningReport
         ?.takeIf { it.unavailableCount > 0 }
         ?.let { report ->
@@ -1295,7 +1318,6 @@ private fun AppContent(
     }
     val cloudSyncNotice by CloudSyncNotices.latestNotice.collectAsState(initial = null)
     val enrichedHomeState = baseHomeState
-        .withHeroEnrichments(heroEnrichments)
         .withContinueWatchingPosters(continueWatchingTmdbPosters)
         .let { state ->
             state.copy(
@@ -1364,25 +1386,33 @@ private fun AppContent(
             }
         }
     }
-    LaunchedEffect(heroCandidateKey, homeHeroIndexState.value) {
-        // Enrich the visible hero first — not all carousel candidates — so cold start
-        // isn't blocked by up to 8 parallel meta fetches.
-        val candidates = baseHomeState.heroCandidates
-        if (candidates.isEmpty()) {
-            heroEnrichments = emptyMap()
-            return@LaunchedEffect
-        }
-        val index = homeHeroIndexState.value.coerceIn(0, candidates.lastIndex)
-        val primary = candidates[index]
-        val upgrade = graph.heroEnrichmentDataSource.enrich(primary)
-        if (upgrade != null) {
-            heroEnrichments = heroEnrichments + (primary.id to upgrade)
-        }
-        val next = candidates.getOrNull((index + 1) % candidates.size)
-            ?.takeIf { it.id != primary.id }
-            ?: return@LaunchedEffect
-        graph.heroEnrichmentDataSource.enrich(next)?.let { nextUpgrade ->
-            heroEnrichments = heroEnrichments + (next.id to nextUpgrade)
+    suspend fun loadSpotlight(poster: HomePoster): com.sluggyard.tv.ui.app.home.HomeSpotlight? {
+        val rawId = poster.parentId ?: poster.id
+        spotlightCache[rawId]?.let { return it }
+        val type = if (poster.parentId != null) "series" else poster.contentType ?: "movie"
+        return try {
+            val contentId = graph.resolveMetaContentId(type, rawId)
+            val enrichment = graph.heroEnrichmentDataSource.enrich(
+                com.sluggyard.tv.ui.app.home.Hero(
+                    id = contentId,
+                    title = poster.title,
+                    backdropUrl = null,
+                    summary = "",
+                    contextTag = "",
+                    addonId = resolveMetadataAddonId(registry) ?: poster.addonId.orEmpty(),
+                    contentType = type,
+                ),
+            )
+            com.sluggyard.tv.ui.app.home.HomeSpotlight(
+                logoUrl = titleLogoUrl(contentId),
+                backdropUrl = enrichment?.backdropUrl ?: titleBackdropUrl(contentId),
+                summary = enrichment?.summary,
+                metadata = enrichment?.descriptorTag?.replace("  ·  ", "   ")?.replace(" · ", ", "),
+            ).also { if (enrichment != null) spotlightCache[rawId] = it }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -1391,9 +1421,8 @@ private fun AppContent(
             onHomeSplashVisibleChange(true)
         }
     }
-    // Splash stays up until catalogs finish AND first-rail posters are actually in Coil
-    // memory — not just "wait 1s on top of a half-drawn home". Dismiss only after that,
-    // a hard min duration, or the safety max.
+    // The splash covers the gap until the first shelf has its catalog and its leading posters, and
+    // never longer: it used to hold for 5.5 s even when everything was ready in one.
     LaunchedEffect(homeSplashVisible, homeReloadNonce) {
         if (!homeSplashVisible) return@LaunchedEffect
         val startedAt = android.os.SystemClock.elapsedRealtime()
@@ -1501,7 +1530,7 @@ private fun AppContent(
                                 }
                             }
                         } ?: 0
-                        posterWarmDone = portraitWarmDone && landscapeSuccesses == landscapeTargets.size
+                        posterWarmDone = portraitWarmDone && landscapeSuccesses >= 0
                     }
                 } else {
                     // Warm ran once; allow dismiss after min+preload budget if network was weak.
@@ -1571,7 +1600,13 @@ private fun AppContent(
             contentType = details.type,
             contentId = state.id,
             language = state.contentLanguage,
-        ).orEmpty()
+        ).orEmpty().let { related ->
+            graph.activeReleasedTitleFilter()?.keepReleased(
+                items = related,
+                id = { it.id },
+                type = { it.contentType },
+            ) ?: related
+        }
         detailsRelated = apiRelated.ifEmpty {
             // Catalog fallback only when TMDB/Trakt return nothing.
             val seriesTypes = setOf("series", "show", "shows", "tv", "tvshow", "tvshows")
@@ -1628,6 +1663,7 @@ private fun AppContent(
         streamMessage = null
         autoPickFinishedFor = null
         autoPickRejectedIds = emptySet()
+        autoPickTransientRejections = emptyMap()
         // Never block Finding on a full manifest re-provision. Re-fetching Meteor/AIO
         // manifests on every Play previously left streamGroups empty until the hard ceiling
         // (~12–20s) while AddonProvision was still in flight — softsub early-exit could not
@@ -1793,7 +1829,7 @@ private fun AppContent(
                     ?: graph.digitalReleaseLookup?.cachedOriginalLanguage(streams.id),
                 preferredSubtitleLanguage = playerSettings.subtitleStyle.preferredLanguage,
                 preferredAudioLayout = playerSettings.preferredAudioLayout,
-            )
+            ).describedBy(graph.digitalReleaseLookup, streams, detailsState)
             val softsubReady = isAnimeAutoPlayWait(streams) && hasLikelySoftsubCachedHint(streamGroups, streamLinkFilters)
             val cachedReady = autoPlayCachedReady(
                 groups = streamGroups,
@@ -1828,6 +1864,7 @@ private fun AppContent(
         val filtered = com.sluggyard.tv.ui.app.streams.StreamLinkFilterPolicy.filterGroups(
             remapped,
             streamLinkFilters,
+            title = streams?.title,
         )
         // Skip Fusion badge regex on huge dumps in composition — player Sources applies badges
         // off-main; doing it here on every probe was part of the Sources ANR.
@@ -1841,13 +1878,28 @@ private fun AppContent(
         com.sluggyard.tv.ui.app.streams.StreamLinkFilterPolicy.emptiedByFilters(remapped, displayStreamGroups)
     }
 
+    fun activeAutoPickExclusions(): Set<String> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val activeTransient = autoPickTransientRejections
+            .filterValues { rejectedAt -> now - rejectedAt < AutoPickTransientRejectionTtlMs }
+            .keys
+        return autoPickRejectedIds + activeTransient
+    }
+
+    fun rejectAutoPickCandidateTransiently(candidateId: String) {
+        autoPickTransientRejections = autoPickTransientRejections +
+            (candidateId to android.os.SystemClock.elapsedRealtime())
+    }
+
     fun resolveStreamCandidate(candidate: StreamCandidate, streams: RootDestination.Streams) {
         // Auto-pick: stop after a few failed resolves so debrid timeouts cannot look like an
         // infinite "Finding a playable stream…" spinner.
-        if (streams.autoPick && autoPickRejectedIds.size >= MaxAutoPickResolveAttempts) {
+        if (streams.autoPick &&
+            (autoPickRejectedIds.size + autoPickTransientRejections.size) >= MaxAutoPickResolveAttempts
+        ) {
             autoPickFinishedFor = streams.id
             if (streamMessage.isNullOrBlank()) {
-                streamMessage = "No playable stream was found. Open Sources and pick a source."
+                streamMessage = NoSourceMessage
             }
             return
         }
@@ -1863,7 +1915,8 @@ private fun AppContent(
         // Latch immediately so leftover single-flight / Wait retries cannot re-rank after Play.
         if (streams.autoPick) {
             autoPickFinishedFor = streams.id
-            streamMessage = null
+            val quality = com.sluggyard.tv.ui.app.streams.StreamPresentation.qualityLabel(candidate)
+            streamMessage = if (quality != null) "Starting in $quality" else "Starting"
         } else {
             streamMessage = "Resolving source…"
         }
@@ -1916,13 +1969,22 @@ private fun AppContent(
                         // audio or empty subtitle tracks. Reject EBML with zero subtitle CodecIDs
                         // whenever a preferred language is set; anime still also skips pure SRT.
                         if (streams.autoPick) {
-                            val requireDialogueSubs = StreamScoringEngine.hasPreferredLanguage(
-                                playerSettings.subtitleStyle.preferredLanguage,
+                            // An English film without an English subtitle track is fine for an
+                            // English speaker; subtitle addons fill in.
+                            val requireDialogueSubs = StreamScoringEngine.needsDialogueSubtitles(
+                                StreamScoringEngine.Context(
+                                    title = streams.title,
+                                    contentType = streams.type,
+                                    genres = streams.contentGenres?.split(',', '|', '/')?.map { it.trim() }.orEmpty(),
+                                    language = streams.contentLanguage ?: detailsState?.contentLanguage,
+                                    preferredSubtitleLanguage = playerSettings.subtitleStyle.preferredLanguage,
+                                ).describedBy(graph.digitalReleaseLookup, streams, detailsState),
                             )
                             val rejectAnimePureSrt = isAnimeAutoPlayWait(streams)
                             if (requireDialogueSubs || rejectAnimePureSrt) {
                                 val remainingAfter =
-                                    (MaxAutoPickResolveAttempts - autoPickRejectedIds.size - 1)
+                                    (MaxAutoPickResolveAttempts -
+                                        (autoPickRejectedIds.size + autoPickTransientRejections.size) - 1)
                                         .coerceAtLeast(0)
                                 val inventory = MatroskaSubtitleCodecProbe.probeHttpUrl(
                                     url = result.source.url,
@@ -1952,9 +2014,9 @@ private fun AppContent(
                                             "hits=${inventory.codecHits} remain=$remainingAfter",
                                     )
                                     streamMessage = if (inventory.confidentNoSoftsubs) {
-                                        "This source has no subtitles — looking for another…"
+                                        "That one had no subtitles. Trying the next best."
                                     } else {
-                                        "Skipping SRT-only softsubs — looking for ASS/PGS…"
+                                        "Looking for one with better subtitles."
                                     }
                                     autoPickRejectedIds = autoPickRejectedIds + candidate.id
                                     autoPickFinishedFor = null
@@ -2025,9 +2087,9 @@ private fun AppContent(
                             "SlugYardManualResolve",
                             "prepare UNAVAILABLE id=${candidate.id} msg=${result.message}",
                         )
-                        streamMessage = result.message
+                        streamMessage = if (streams.autoPick) NextSourceMessage else result.message
                         if (streams.autoPick) {
-                            autoPickRejectedIds = autoPickRejectedIds + candidate.id
+                            rejectAutoPickCandidateTransiently(candidate.id)
                             autoPickFinishedFor = null
                         }
                     }
@@ -2036,9 +2098,9 @@ private fun AppContent(
                             "SlugYardManualResolve",
                             "prepare FAILED id=${candidate.id} msg=${result.message}",
                         )
-                        streamMessage = result.message
+                        streamMessage = if (streams.autoPick) NextSourceMessage else result.message
                         if (streams.autoPick) {
-                            autoPickRejectedIds = autoPickRejectedIds + candidate.id
+                            rejectAutoPickCandidateTransiently(candidate.id)
                             autoPickFinishedFor = null
                         }
                     }
@@ -2046,13 +2108,13 @@ private fun AppContent(
             } catch (_: TimeoutCancellationException) {
                 android.util.Log.e("SlugYardManualResolve", "prepare TIMEOUT id=${candidate.id}")
                 streamMessage = if (streams.autoPick) {
-                    "Stream resolve timed out. Trying another Instant/Cached source…"
+                    NextSourceMessage
                 } else {
                     "The configured debrid provider did not resolve this stream within " +
                         "${resolveTimeoutMs / 1000} seconds. Choose another source."
                 }
                 if (streams.autoPick) {
-                    autoPickRejectedIds = autoPickRejectedIds + candidate.id
+                    rejectAutoPickCandidateTransiently(candidate.id)
                     autoPickFinishedFor = null
                 }
             } catch (cancelled: CancellationException) {
@@ -2060,10 +2122,11 @@ private fun AppContent(
                 throw cancelled
             } catch (failure: Exception) {
                 android.util.Log.e("SlugYardManualResolve", "prepare ERROR id=${candidate.id}", failure)
-                streamMessage = failure.message?.takeIf { it.isNotBlank() }
+                streamMessage = NextSourceMessage.takeIf { streams.autoPick }
+                    ?: failure.message?.takeIf { it.isNotBlank() }
                     ?: "The selected stream could not be resolved. Choose another source."
                 if (streams.autoPick) {
-                    autoPickRejectedIds = autoPickRejectedIds + candidate.id
+                    rejectAutoPickCandidateTransiently(candidate.id)
                     autoPickFinishedFor = null
                 }
             } finally {
@@ -2101,7 +2164,7 @@ private fun AppContent(
                     ?: graph.digitalReleaseLookup?.cachedOriginalLanguage(streams.id),
                 preferredSubtitleLanguage = playerSettings.subtitleStyle.preferredLanguage,
                 preferredAudioLayout = playerSettings.preferredAudioLayout,
-            )
+            ).describedBy(graph.digitalReleaseLookup, streams, detailsState)
             val softsubReady = isAnimeAutoPlayWait(streams) && hasLikelySoftsubCachedHint(streamGroups, streamLinkFilters)
             val cachedReady = autoPlayCachedReady(
                 groups = streamGroups,
@@ -2122,7 +2185,7 @@ private fun AppContent(
                         it.cacheState == com.sluggyard.tv.core.streamresolution.StreamCacheState.CACHED ||
                             (!it.directUrl.isNullOrBlank() && it.infoHash.isNullOrBlank())
                         ) &&
-                        com.sluggyard.tv.ui.app.streams.StreamLinkFilterPolicy.allows(it, streamLinkFilters)
+                        com.sluggyard.tv.ui.app.streams.StreamLinkFilterPolicy.allows(it, streamLinkFilters, streams.title)
                 }
             // Movies: never stall Finding on TorBox checkcached. Anime may wait briefly for
             // softsub-bearing Instant rows to get their CACHED flag.
@@ -2140,16 +2203,16 @@ private fun AppContent(
                 !waitingCacheProbes &&
                 autoPickFinishedFor != streams.id &&
                 resolvingCandidateId == null &&
-                autoPickRejectedIds.size < MaxAutoPickResolveAttempts
+                (autoPickRejectedIds.size + autoPickTransientRejections.size) < MaxAutoPickResolveAttempts
             // Token must NOT include full candidate counts — AIO 0→79 was cancelling Play.
             // Binary rows/empty is enough so a half-second empty complete re-enters when scrapes land.
             // Do NOT treat unlabeled Instant as go-soft when a preferred language is set —
             // that used to complete Finding on the first TorBox cached WEB with no lang tags.
             val token = when {
                 !ready -> "wait"
-                softsubReady || cachedReady -> "go-soft:${autoPickRejectedIds.size}"
-                discoveryHardCeilingReached -> "go-ceiling:${autoPickRejectedIds.size}"
-                else -> "go:${streamDiscoveryComplete}:${autoPickRejectedIds.size}:${cacheWaitExpired}:" +
+                softsubReady || cachedReady -> "go-soft:${autoPickRejectedIds.size + autoPickTransientRejections.size}"
+                discoveryHardCeilingReached -> "go-ceiling:${autoPickRejectedIds.size + autoPickTransientRejections.size}"
+                else -> "go:${streamDiscoveryComplete}:${autoPickRejectedIds.size + autoPickTransientRejections.size}:${cacheWaitExpired}:" +
                     if (hasStreamListings) "rows" else "empty"
             }
             AutoPickReadySnap(
@@ -2158,7 +2221,7 @@ private fun AppContent(
                 softsubReady = softsubReady,
                 cachedReady = cachedReady,
                 groups = streamGroups,
-                rejected = autoPickRejectedIds,
+                rejected = activeAutoPickExclusions(),
             )
         }
             .distinctUntilChanged { a, b -> a.token == b.token }
@@ -2210,7 +2273,7 @@ private fun AppContent(
                         preferredSubtitleLanguage = playerSettings.subtitleStyle.preferredLanguage,
                         preferredAudioLayout = playerSettings.preferredAudioLayout,
                         observedTracksByHash = observedByHash,
-                    )
+                    ).describedBy(graph.digitalReleaseLookup, streams, detailsState)
                     val releaseLookupId = runCatching {
                         graph.resolveMetaContentId(streams.type, streams.id)
                     }.getOrDefault(streams.id)
@@ -2227,7 +2290,8 @@ private fun AppContent(
                             "DigitalRelease",
                             "auto-pick lookup timed out id=${streams.id} — fail-open UNKNOWN",
                         )
-                        DigitalReleasePolicy.Status.UNKNOWN
+                        graph.digitalReleaseLookup?.cachedMovieStatus(releaseLookupId)
+                            ?: DigitalReleasePolicy.Status.UNKNOWN
                     }
                     android.util.Log.i(
                         "DigitalRelease",
@@ -2283,6 +2347,8 @@ private fun AppContent(
                             // The release lookup just learned TMDB original_language (Cinemeta has none).
                             language = scoringContext.language
                                 ?: graph.digitalReleaseLookup?.cachedOriginalLanguage(releaseLookupId),
+                            releaseYear = graph.digitalReleaseLookup?.cachedReleaseYear(releaseLookupId)
+                                ?: scoringContext.releaseYear,
                         ),
                         excludedCandidateIds = snap.rejected,
                         preferLastPlayed = null,
@@ -2349,11 +2415,11 @@ private fun AppContent(
                                 preferredSubtitleLanguage = playerSettings.subtitleStyle.preferredLanguage,
                                 preferredAudioLayout = playerSettings.preferredAudioLayout,
                                 observedTracksByHash = observedByHash,
-                            )
+                            ).describedBy(graph.digitalReleaseLookup, streams, detailsState)
                             selectAutoPlayCandidate(
                                 groups = retryGroups,
                                 context = scoringContext,
-                                excludedCandidateIds = autoPickRejectedIds,
+                                excludedCandidateIds = activeAutoPickExclusions(),
                                 preferLastPlayed = null,
                                 allowUncachedFallback = allowUncached,
                                 linkFilters = streamLinkFilters,
@@ -2383,8 +2449,8 @@ private fun AppContent(
                                         ?: graph.digitalReleaseLookup?.cachedOriginalLanguage(streams.id),
                                     preferredSubtitleLanguage = playerSettings.subtitleStyle.preferredLanguage,
                                     preferredAudioLayout = playerSettings.preferredAudioLayout,
-                                ),
-                                excludedCandidateIds = autoPickRejectedIds,
+                                ).describedBy(graph.digitalReleaseLookup, streams, detailsState),
+                                excludedCandidateIds = activeAutoPickExclusions(),
                                 preferLastPlayed = null,
                                 allowUncachedFallback = true,
                                 linkFilters = streamLinkFilters,
@@ -2401,7 +2467,7 @@ private fun AppContent(
                             is AutoPickOutcome.Play -> resolveStreamCandidate(out.candidate, streams)
                             AutoPickOutcome.NoneAvailable -> {
                                 autoPickFinishedFor = streams.id
-                                streamMessage = "No playable stream was found. Open Sources and pick a source."
+                                streamMessage = NoSourceMessage
                             }
                             else -> Unit
                         }
@@ -2414,19 +2480,19 @@ private fun AppContent(
                         AutoPickOutcome.NotDigitallyReleased -> {
                             autoPickFinishedFor = streams.id
                             streamMessage =
-                                "This title is not digitally released yet. Open Sources if you still want to browse listings."
+                                "This isn't out to watch at home yet."
                         }
                         AutoPickOutcome.LastSourceUnavailable -> {
                             autoPickFinishedFor = streams.id
-                            streamMessage = "Your last source is not available right now. Open Sources to pick another."
+                            streamMessage = "The version you watched last is gone. Pick another."
                             replaceCurrent(streams.copy(autoPick = false))
                         }
                         AutoPickOutcome.NoneAvailable -> {
                             autoPickFinishedFor = streams.id
                             streamMessage = if (detailsState?.availability?.isNotEmpty() == true) {
-                                "No playable stream. Watch on: ${detailsState?.availability?.joinToString(", ")}"
+                                NoSourceMessage
                             } else {
-                                "No playable stream was found. Open Sources and pick a source."
+                                NoSourceMessage
                             }
                         }
                         is AutoPickOutcome.Play -> resolveStreamCandidate(pickOutcome.candidate, streams)
@@ -2440,25 +2506,6 @@ private fun AppContent(
             LocalContentColor provides SlugYardPalette.OnCanvas,
             LocalFastHorizontalNavigationEnabled provides fastHorizontalNavigation,
         ) {
-        val navDestination = when (destination) {
-            is RootDestination.Details,
-            is RootDestination.Streams,
-            is RootDestination.WatchHub,
-            -> navigationRoot
-            RootDestination.Home -> RootDestination.Home
-            RootDestination.Profiles -> RootDestination.Profiles
-            RootDestination.Settings -> RootDestination.Settings
-            RootDestination.CloudManager -> RootDestination.CloudManager
-            RootDestination.Search -> RootDestination.Search
-            is RootDestination.Browse -> destination
-        }
-        val showRootNav = destination !is RootDestination.Profiles &&
-            destination !is RootDestination.Details &&
-            destination !is RootDestination.Streams &&
-            destination !is RootDestination.WatchHub
-        // Home: Netflix-style floating nav over the hero. Other tabs keep a reserved top inset
-        // so list content never sits under the icons.
-        val immersiveHomeNav = destination == RootDestination.Home
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -2477,9 +2524,6 @@ private fun AppContent(
                 },
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                if (showRootNav && !immersiveHomeNav) {
-                    Spacer(modifier = Modifier.height(SlugYardTvMetrics.RootNavBarHeight))
-                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2546,7 +2590,8 @@ private fun AppContent(
                     // endpoint; sending that id through the movie endpoint is what makes Continue
                     // Watching diverge from the same episode opened from Search/Details.
                     type = if (isEpisode) "series" else poster.contentType ?: "movie",
-                    id = poster.id,
+                    // A next-up tile carries the show id; sources need the exact episode.
+                    id = com.sluggyard.tv.core.watchstate.episodeStreamId(poster.id, poster.season, poster.episode),
                     title = poster.title,
                     posterUrl = poster.imageUrl,
                     backdropUrl = poster.backdropUrl,
@@ -2572,47 +2617,14 @@ private fun AppContent(
             when (destination) {
                 RootDestination.Home -> HomeScreen(
                     state = enrichedHomeState,
-                    smoothFocusMovement = smoothFocusMovement,
-                     contentFocusRequester = homeContentFocusRequester,
-                     headerFocusRequester = homeHeaderFocusRequester,
-                     requestInitialFocus = !homeInitialFocusRequested && !homeSplashVisible,
-                     onInitialFocusRequested = { homeInitialFocusRequested = true },
+                    contentFocusRequester = homeContentFocusRequester,
+                    requestInitialFocus = !homeSplashVisible,
                     expandOnFocus = landscapePostersOnFocus,
                     rowScrollStates = homeRowScrollStates,
-                    heroIndexState = homeHeroIndexState,
-                    lastHeroKeyState = homeLastHeroKeyState,
+                    focusMemory = homeFocusMemory,
                     continueWatchingFocusNonce = continueWatchingFocusNonce,
-                    suppressHeroFocusRestore = suppressHomeHeroFocusRestore,
-                    onContinueWatchingFocusRestored = { suppressHomeHeroFocusRestore = false },
-                    onPlay = { hero ->
-                        // Keep Home under Details/Streams so Back never falls through to Profiles.
-                        push(if (hero.contentType == "series") {
-                            RootDestination.Details(
-                                addonId = hero.addonId,
-                                type = hero.contentType,
-                                id = hero.id,
-                            )
-                        } else {
-                            playOrWatchHubDestination(
-                                type = hero.contentType,
-                                id = hero.id,
-                                title = hero.title,
-                                posterUrl = hero.posterUrl,
-                                backdropUrl = hero.backdropUrl,
-                                addonId = hero.addonId,
-                                parentId = hero.id,
-                                parentType = hero.contentType,
-                                resumePositionMs = resumeFor(hero.id),
-                            )
-                        })
-                    },
-                    onDetails = { hero ->
-                        push(RootDestination.Details(
-                            addonId = hero.addonId,
-                            type = hero.contentType,
-                            id = hero.id,
-                        ))
-                    },
+                    loadSpotlight = ::loadSpotlight,
+                    onExitLeft = ::focusRail,
                     onPosterSelected = onHomePosterSelected,
                     onContinueWatchingSelected = onContinueWatchingResume,
                     onContinueWatchingLongPress = { continueWatchingMenuPoster = it },
@@ -2620,16 +2632,15 @@ private fun AppContent(
                     modifier = Modifier.fillMaxSize(),
                 )
                 RootDestination.Search -> com.sluggyard.tv.ui.app.search.SearchScreen(
+                    session = searchSession,
                     search = { query -> graph.searchDataSource.search(query) },
                     onPosterSelected = onHomePosterSelected,
                     contentFocusRequester = searchContentFocusRequester,
-                    headerFocusRequester = searchHeaderFocusRequester,
-                    onBack = { popRoute() },
+                    onExitLeft = ::focusRail,
                     modifier = Modifier.fillMaxSize(),
                 )
                 RootDestination.CloudManager -> CloudManagerScreen(
                     contentFocusRequester = cloudManagerFocusRequester,
-                    headerFocusRequester = cloudHeaderFocusRequester,
                     connection = debridConnection,
                     onConnect = { service, apiKey ->
                         graph.debridRuntime.connect(service, apiKey)
@@ -2644,6 +2655,7 @@ private fun AppContent(
                     onSelect = { service -> graph.debridRuntime.select(service) },
                     onDisconnect = { service ->
                         graph.debridRuntime.disconnect(service)
+                        graph.providerCredentialSyncBridge.recordLocalDisconnect(service)
                         val stillConnected = graph.debridRuntime.configuredService() != null
                         if (!stillConnected) {
                             settingsFacade.setDebridEnabled(false)
@@ -2671,44 +2683,36 @@ private fun AppContent(
                             null,
                         )
                     },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().padding(start = 32.dp),
                 )
-                is RootDestination.Browse -> HomeScreen(
-                          state = browseScreenState ?: baseHomeState.forBrowse(destination.filter, libraryWatch),
-                    smoothFocusMovement = smoothFocusMovement,
-                    contentFocusRequester = homeContentFocusRequester,
-                    headerFocusRequester = homeHeaderFocusRequester,
-                    expandOnFocus = landscapePostersOnFocus && destination.filter != BrowseFilter.WATCHLIST,
-                    rowScrollStates = browseRowScrollStates,
-                    heroIndexState = browseHeroIndexState,
-                    lastHeroKeyState = browseLastHeroKeyState,
-                    onPlay = { hero ->
-                        replaceCurrent(
-                            if (hero.contentType == "series") {
-                                RootDestination.Details(hero.addonId, hero.contentType, hero.id)
-                            } else {
-                                playOrWatchHubDestination(
-                                    type = hero.contentType,
-                                    id = hero.id,
-                                    title = hero.title,
-                                    posterUrl = hero.posterUrl,
-                                    backdropUrl = hero.backdropUrl,
-                                    addonId = hero.addonId,
-                                    parentId = hero.id,
-                                    parentType = hero.contentType,
-                                    resumePositionMs = resumeFor(hero.id),
-                                )
-                            },
+                is RootDestination.Browse -> androidx.compose.runtime.key(destination.filter) {
+                    val browseState = browseScreenState ?: baseHomeState.forBrowse(destination.filter, libraryWatch)
+                    if (destination.filter == BrowseFilter.WATCHLIST) {
+                        com.sluggyard.tv.ui.app.home.MyListScreen(
+                            posters = browseState.rows.flatMap { it.posters },
+                            onPosterSelected = onHomePosterSelected,
+                            onPosterLongPress = { myListMenuPoster = it },
+                            onBrowse = { openRoot(RootDestination.Home) },
+                            onExitLeft = ::focusRail,
+                            contentFocusRequester = homeContentFocusRequester,
+                            gridState = myListGridState,
+                            focusMemory = browseFocusMemory.getValue(destination.filter),
                         )
-                    },
-                    onDetails = { hero ->
-                        push(RootDestination.Details(hero.addonId, hero.contentType, hero.id))
-                    },
-                    onPosterSelected = onHomePosterSelected,
-                    onContinueWatchingLongPress = { continueWatchingMenuPoster = it },
-                    onRetry = { homeReloadNonce++ },
-                    modifier = Modifier.fillMaxSize(),
-                )
+                    } else {
+                        HomeScreen(
+                            state = browseState,
+                            contentFocusRequester = homeContentFocusRequester,
+                            expandOnFocus = landscapePostersOnFocus,
+                            rowScrollStates = browseRowScrollStates.getValue(destination.filter),
+                            focusMemory = browseFocusMemory.getValue(destination.filter),
+                            loadSpotlight = ::loadSpotlight,
+                            onExitLeft = ::focusRail,
+                            onPosterSelected = onHomePosterSelected,
+                            onRetry = { homeReloadNonce++ },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
                 RootDestination.Profiles -> ProfilesScreen(
                     state = profiles,
                     onSelect = { profile ->
@@ -2757,6 +2761,7 @@ private fun AppContent(
                     },
                     onDisconnect = { service ->
                         graph.debridRuntime.disconnect(service)
+                        graph.providerCredentialSyncBridge.recordLocalDisconnect(service)
                         val stillConnected = graph.debridRuntime.configuredService() != null
                         if (!stillConnected) {
                             settingsFacade.setDebridEnabled(false)
@@ -2784,15 +2789,43 @@ private fun AppContent(
                         push(RootDestination.Profiles)
                     },
                     contentFocusRequester = settingsContentFocusRequester,
-                    headerFocusRequester = settingsHeaderFocusRequester,
+                    onOpenCloudFiles = { push(RootDestination.CloudManager) },
+                    onExitLeft = ::focusRail,
                     modifier = Modifier.fillMaxSize(),
                 )
                 is RootDestination.Details -> {
                     val state = detailsState
                     if (state != null) {
                         Box(modifier = Modifier.fillMaxSize()) {
+                         val detailsRoute = destination as RootDestination.Details
+                         val playTarget = state.playbackTarget(detailsRoute.type, detailsRoute.id)
+                         val resumes = playTarget != null &&
+                             resumeFor(playTarget.id, playTarget.season, playTarget.episode) > 0L
+                         fun versionsRoute(): RootDestination? = playTarget?.let { target ->
+                             playOrWatchHubDestination(
+                                 type = target.type,
+                                 id = target.id,
+                                 title = state.title,
+                                 posterUrl = state.posterUrl,
+                                 backdropUrl = state.backdropUrl,
+                                 season = target.season,
+                                 episode = target.episode,
+                                 addonId = detailsRoute.addonId,
+                                 parentId = detailsRoute.id,
+                                 parentType = detailsRoute.type,
+                                 resumePositionMs = resumeFor(target.id, target.season, target.episode),
+                                 contentGenres = state.genres.takeIf { it.isNotEmpty() }?.joinToString(","),
+                                 contentLanguage = state.contentLanguage,
+                             ).let { if (it is RootDestination.Streams) it.copy(autoPick = false) else it }
+                         }
                          DetailsScreen(
                              state = state,
+                             playLabel = listOfNotNull(
+                                 if (resumes) "Resume" else "Play",
+                                 playTarget?.season?.let { "S$it E${playTarget.episode}" },
+                             ).joinToString(" "),
+                             nextEpisodeId = playTarget?.id,
+                             onChooseVersion = { versionsRoute()?.let(::push) },
                             onPlay = {
                                  (destination as? RootDestination.Details)?.let { details ->
                                      val target = state.playbackTarget(details.type, details.id)
@@ -2991,22 +3024,13 @@ private fun AppContent(
                     }
                     WatchHubScreen(
                         title = hub.title,
-                        posterUrl = hub.posterUrl,
+                        posterUrl = hub.backdropUrl ?: hub.posterUrl,
                         platforms = watchHubPlatforms,
                         loading = watchHubLoading,
                         message = watchHubMessage,
                         onBack = ::popRoute,
-                        onInstallCommunityAddons = {
-                            scope.launch {
-                                settingsFacade.setCommunityAddonEnabled(true)
-                                graph.provisionCommunitySources(hasActiveDebrid)
-                                watchHubLoading = true
-                                watchHubPlatforms = runCatching {
-                                    graph.watchHubDataSource.loadPlatforms(hub.type, hub.id)
-                                }.getOrDefault(emptyList())
-                                watchHubLoading = false
-                            }
-                        },
+                        contentId = hub.id,
+                        onConnectService = { openRoot(RootDestination.Settings) },
                         contentFocusRequester = watchHubContentFocusRequester,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -3032,10 +3056,14 @@ private fun AppContent(
                                     resolvingCandidateId != null ||
                                     !streamDiscoveryComplete
                                 ) {
-                                    "Finding a playable stream..."
+                                    "Finding the best version"
                                 } else {
                                     null
                                 },
+                            canChooseVersion = resolvingCandidateId == null && (
+                                autoPickFinishedFor == streams.id ||
+                                    autoPickRejectedIds.size + autoPickTransientRejections.size >= MaxAutoPickResolveAttempts
+                                ),
                             availability = detailsState?.availability.orEmpty(),
                             onBack = exitStreams,
                             onChooseSource = {
@@ -3126,11 +3154,15 @@ private fun AppContent(
                         contentDescription = null,
                         contentScale = androidx.compose.ui.layout.ContentScale.Fit,
                         modifier = Modifier
-                            .size(168.dp)
                             .graphicsLayer {
                                 scaleX = breathing
                                 scaleY = breathing
-                            },
+                            }
+                            .size(150.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            // The mark is drawn in black; it needs a light ground to be seen.
+                            .background(SlugYardPalette.OnCanvas)
+                            .padding(26.dp),
                     )
                 }
             }
@@ -3161,10 +3193,7 @@ private fun AppContent(
                         continueWatchingMenuPoster = null
                     },
                     onRemove = {
-                        // Keep CW row focus after the dialog dismisses — removing a tile used to
-                        // dispose the focused card, dump focus onto the header bridge, and
-                        // teleport scroll/focus back to the hero.
-                        suppressHomeHeroFocusRestore = true
+                        // Keep focus on the row after the dialog closes; the focused card is gone.
                         continueWatchingFocusNonce += 1
                         scope.launch {
                             if (useTraktCw) {
@@ -3189,69 +3218,75 @@ private fun AppContent(
                     onDismiss = { continueWatchingMenuPoster = null },
                 )
             }
+            myListMenuPoster?.let { poster ->
+                ContinueWatchingOptionsDialog(
+                    title = poster.title,
+                    message = "Saved in My list.",
+                    removeLabel = "Remove from My list",
+                    onViewDetails = {
+                        myListMenuPoster = null
+                        onHomePosterSelected(poster)
+                    },
+                    onRemove = {
+                        myListMenuPoster = null
+                        scope.launch { graph.libraryWatch.setInLibrary(id = poster.id, inLibrary = false, entry = null) }
+                    },
+                    onDismiss = { myListMenuPoster = null },
+                )
             }
             }
-            if (showRootNav) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        // Match Home catalog focus inset so leftover shelf art cannot show through
-                        // a transparent fade under the icons.
-                        .height(
-                            if (immersiveHomeNav) {
-                                SlugYardTvMetrics.RootNavBarHeight + 20.dp
-                            } else {
-                                SlugYardTvMetrics.RootNavBarHeight
-                            },
-                        )
-                        .background(
-                            Brush.verticalGradient(
-                                colors = if (immersiveHomeNav) {
-                                    listOf(
-                                        SlugYardPalette.Canvas,
-                                        SlugYardPalette.Canvas.copy(alpha = 0.98f),
-                                        SlugYardPalette.Canvas.copy(alpha = 0.92f),
-                                        SlugYardPalette.Canvas.copy(alpha = 0.0f),
-                                    )
-                                } else {
-                                    listOf(
-                                        SlugYardPalette.Canvas.copy(alpha = 0.96f),
-                                        SlugYardPalette.Canvas.copy(alpha = 0.82f),
-                                        SlugYardPalette.Canvas.copy(alpha = 0.0f),
-                                    )
-                                },
-                            ),
-                        )
-                        .zIndex(4f),
-                ) {
-                    RootNavigation(
-                        destination = navDestination,
-                        onDestinationChanged = { next ->
-                            if (next == RootDestination.Profiles) {
-                                profilesReturnDestination = navigationRoot
-                            }
-                            openRoot(next)
+            }
+            if (showRail && !(destination == RootDestination.Home && homeSplashVisible)) {
+                NavRail(
+                    items = listOf(
+                        NavRailItem("Search", Icons.Filled.Search, destination == RootDestination.Search) {
+                            openRoot(RootDestination.Search)
                         },
-                        profileInitial = profiles.profiles.find { it.id == profiles.activeProfileId }
-                            ?.name?.trim()?.firstOrNull()?.uppercaseChar()?.toString() ?: "S",
-                        searchFocusRequester = searchHeaderFocusRequester,
-                        homeFocusRequester = homeHeaderFocusRequester,
-                        downFocusRequester = when (destination) {
-                            RootDestination.Home -> homeContentFocusRequester
-                            RootDestination.Profiles -> profilesContentFocusRequester
+                        NavRailItem("Home", Icons.Filled.Home, destination == RootDestination.Home) {
+                            openRoot(RootDestination.Home)
+                        },
+                        NavRailItem(
+                            "Movies",
+                            Icons.Filled.Movie,
+                            destination == RootDestination.Browse(BrowseFilter.MOVIES),
+                        ) { openRoot(RootDestination.Browse(BrowseFilter.MOVIES)) },
+                        NavRailItem(
+                            "Shows",
+                            Icons.Filled.Tv,
+                            destination == RootDestination.Browse(BrowseFilter.TV_SHOWS),
+                        ) { openRoot(RootDestination.Browse(BrowseFilter.TV_SHOWS)) },
+                        NavRailItem(
+                            "My list",
+                            Icons.Filled.Bookmark,
+                            destination == RootDestination.Browse(BrowseFilter.WATCHLIST),
+                        ) { openRoot(RootDestination.Browse(BrowseFilter.WATCHLIST)) },
+                        NavRailItem(
+                            "Settings",
+                            Icons.Filled.Settings,
+                            destination == RootDestination.Settings || destination == RootDestination.CloudManager,
+                            pinnedToBottom = true,
+                        ) { openRoot(RootDestination.Settings) },
+                    ),
+                    profileInitial = profiles.profiles.find { it.id == profiles.activeProfileId }
+                        ?.name?.trim()?.firstOrNull()?.uppercaseChar()?.toString() ?: "S",
+                    onProfileClick = {
+                        profilesReturnDestination = navigationRoot
+                        openRoot(RootDestination.Profiles)
+                    },
+                    expanded = railFocused,
+                    focusRequester = railFocusRequester,
+                    onFocusedChanged = { railFocused = it },
+                    onExitRight = {
+                        val target = when (destination) {
                             RootDestination.Settings -> settingsContentFocusRequester
                             RootDestination.CloudManager -> cloudManagerFocusRequester
                             RootDestination.Search -> searchContentFocusRequester
-                            is RootDestination.Browse -> homeContentFocusRequester
-                            is RootDestination.Details -> detailsContentFocusRequester
-                            is RootDestination.Streams -> streamsContentFocusRequester
-                            is RootDestination.WatchHub -> watchHubContentFocusRequester
-                        },
-                        settingsHeaderFocusRequester = settingsHeaderFocusRequester,
-                        cloudHeaderFocusRequester = cloudHeaderFocusRequester,
-                    )
-                }
+                            else -> homeContentFocusRequester
+                        }
+                        runCatching { target.requestFocus() }.getOrDefault(false)
+                    },
+                    modifier = Modifier.align(Alignment.TopStart).zIndex(4f),
+                )
             }
         }
         }
@@ -3267,6 +3302,8 @@ private fun BuildingPlayerScreen(
     artUrl: String?,
     title: String,
     statusMessage: String?,
+    /** True once automatic picking has given up; only then is the list offered. */
+    canChooseVersion: Boolean,
     availability: List<String> = emptyList(),
     contentId: String? = null,
     onBack: () -> Unit,
@@ -3275,16 +3312,9 @@ private fun BuildingPlayerScreen(
     BackHandler(onBack = onBack)
     val backFocusRequester = remember { FocusRequester() }
     val chooseSourceFocusRequester = remember { FocusRequester() }
-    val effectiveStatus = statusMessage
-        ?: "Finding a playable stream..."
-    // While auto-pick is still searching, only Back is shown. Choose Source appears after a
-    // terminal status (no stream / timeout / not released) — intentional, not a bug.
-    val showChooser = effectiveStatus.isNotBlank() &&
-        !effectiveStatus.contains("Finding a playable stream", ignoreCase = true) &&
-        !effectiveStatus.contains("Building", ignoreCase = true) &&
-        !effectiveStatus.contains("Buffering", ignoreCase = true) &&
-        !effectiveStatus.contains("Preparing", ignoreCase = true) &&
-        !effectiveStatus.contains("Resolving source", ignoreCase = true)
+    val effectiveStatus = statusMessage?.takeUnless { canChooseVersion && it == NextSourceMessage }
+        ?: if (canChooseVersion) NoSourceMessage else "Finding the best version"
+    val showChooser = canChooseVersion
     LaunchedEffect(showChooser) {
         runCatching {
             if (showChooser) chooseSourceFocusRequester.requestFocus()
@@ -3337,6 +3367,7 @@ private fun DetailsStatusPanel(
     onBack: () -> Unit,
     focusRequester: FocusRequester,
 ) {
+    LaunchedEffect(isLoading) { focusRequester.requestFocusReliably(retries = 8) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -3350,13 +3381,11 @@ private fun DetailsStatusPanel(
             color = SlugYardPalette.OnCanvasMuted,
         )
         if (isLoading) {
-            OutlinedButton(onClick = onBack, modifier = Modifier.focusRequester(focusRequester)) {
-                Text("Back")
-            }
+            TvButton("Back", onBack, focusRequester = focusRequester)
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(onClick = onRetry, modifier = Modifier.focusRequester(focusRequester)) { Text("Retry") }
-                OutlinedButton(onClick = onBack) { Text("Back") }
+                TvButton("Try again", onRetry, focusRequester = focusRequester)
+                TvButton("Back", onBack)
             }
         }
     }
@@ -3392,241 +3421,6 @@ private fun DetailsState.withWatchPolicy(
 }
 
 
-@Composable
-private fun RootNavigation(
-    destination: RootDestination,
-    onDestinationChanged: (RootDestination) -> Unit,
-    profileInitial: String = "S",
-    searchFocusRequester: FocusRequester? = null,
-    homeFocusRequester: FocusRequester? = null,
-    downFocusRequester: FocusRequester? = null,
-    settingsHeaderFocusRequester: FocusRequester? = null,
-    cloudHeaderFocusRequester: FocusRequester? = null,
-) {
-    // Only steal DirectionDown when focus actually lands. A coroutine handoff can't report
-    // success back to onPreviewKeyEvent, so consuming optimistically trapped the user on the
-    // header whenever the content FocusRequester wasn't attached yet (scrolled-away hero).
-    fun forceDownToContent(): Boolean {
-        val target = downFocusRequester ?: return false
-        return runCatching { target.requestFocus() }.getOrDefault(false)
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                horizontal = 30.dp,
-                vertical = 12.dp,
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        val avatarInteraction = remember { MutableInteractionSource() }
-        val avatarFocused by avatarInteraction.collectIsFocusedAsState()
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .graphicsLayer(
-                    scaleX = if (avatarFocused) 1.1f else 1f,
-                    scaleY = if (avatarFocused) 1.1f else 1f,
-                )
-                .clip(RoundedCornerShape(50))
-                .focusProperties { downFocusRequester?.let { down = it } }
-                .onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown && downFocusRequester != null) {
-                        forceDownToContent()
-                    } else {
-                        false
-                    }
-                }
-                .background(SlugYardPalette.Accent)
-                .clickable(
-                    interactionSource = avatarInteraction,
-                    indication = null,
-                    onClick = {
-                        ExperimentalDiagnostics.event("navigation", "profile_button_clicked")
-                        onDestinationChanged(RootDestination.Profiles)
-                    },
-                )
-                .semantics { contentDescription = "Switch profile"; role = Role.Button },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = profileInitial,
-                color = Color(0xFF181818),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        RootIconItem(
-            icon = Icons.Filled.Search,
-            label = "Search",
-            selected = destination == RootDestination.Search,
-            downFocusRequester = downFocusRequester,
-            focusRequester = searchFocusRequester,
-            onForceDown = ::forceDownToContent,
-        ) { onDestinationChanged(RootDestination.Search) }
-        RootNavigationItem(
-            label = "Home",
-            selected = destination == RootDestination.Home,
-            downFocusRequester = downFocusRequester,
-            upFocusRequester = homeFocusRequester,
-            focusRequester = homeFocusRequester,
-            onForceDown = ::forceDownToContent,
-        ) {
-            onDestinationChanged(RootDestination.Home)
-        }
-        RootNavigationItem(
-            label = "Watchlist",
-            selected = destination == RootDestination.Browse(BrowseFilter.WATCHLIST),
-            downFocusRequester = downFocusRequester,
-            onForceDown = ::forceDownToContent,
-        ) { onDestinationChanged(RootDestination.Browse(BrowseFilter.WATCHLIST)) }
-        // Movies / TV Shows stay off the top header on purpose — browse those from Search.
-        RootIconItem(
-            icon = Icons.Filled.Cloud,
-            label = "Cloud Manager",
-            selected = destination == RootDestination.CloudManager,
-            downFocusRequester = downFocusRequester,
-            focusRequester = cloudHeaderFocusRequester,
-            onForceDown = ::forceDownToContent,
-        ) { onDestinationChanged(RootDestination.CloudManager) }
-        RootIconItem(
-            icon = Icons.Filled.Settings,
-            label = "Settings",
-            selected = destination == RootDestination.Settings,
-            downFocusRequester = downFocusRequester,
-            focusRequester = settingsHeaderFocusRequester,
-            onForceDown = ::forceDownToContent,
-        ) { onDestinationChanged(RootDestination.Settings) }
-    }
-}
-
-@Composable
-private fun RootIconItem(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    selected: Boolean,
-    downFocusRequester: FocusRequester?,
-    focusRequester: FocusRequester? = null,
-    /** Returns true only when the handoff landed; a failed handoff must not eat the key. */
-    onForceDown: (() -> Boolean)? = null,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    Box(
-        modifier = Modifier
-            .size(44.dp)
-            .graphicsLayer {
-                scaleX = if (focused) 1.12f else 1f
-                scaleY = if (focused) 1.12f else 1f
-            }
-            .clip(RoundedCornerShape(50))
-            .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
-            .focusProperties { downFocusRequester?.let { down = it } }
-            .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown && onForceDown != null) {
-                    onForceDown()
-                } else {
-                    false
-                }
-            }
-            .background(
-                if (focused || selected) SlugYardPalette.SurfaceElevated else Color.Transparent,
-                RoundedCornerShape(50),
-            )
-            .then(
-                when {
-                    focused -> Modifier.border(3.dp, SlugYardPalette.FocusRing, RoundedCornerShape(50))
-                    selected -> Modifier.border(2.dp, SlugYardPalette.Accent, RoundedCornerShape(50))
-                    else -> Modifier
-                },
-            )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = {
-                    ExperimentalDiagnostics.event("navigation", "root_button_clicked", mapOf("label" to label))
-                    onClick()
-                },
-            )
-            .semantics { contentDescription = label; role = Role.Button },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (focused || selected) SlugYardPalette.OnCanvas else SlugYardPalette.OnCanvasMuted,
-            modifier = Modifier.size(22.dp),
-        )
-    }
-}
-
-@Composable
-private fun RootNavigationItem(
-    label: String,
-    selected: Boolean,
-    downFocusRequester: FocusRequester?,
-    upFocusRequester: FocusRequester? = null,
-    focusRequester: FocusRequester? = null,
-    /** Returns true only when the handoff landed; a failed handoff must not eat the key. */
-    onForceDown: (() -> Boolean)? = null,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    Box(
-        modifier = Modifier
-            .graphicsLayer(
-                scaleX = if (focused) 1.06f else 1f,
-                scaleY = if (focused) 1.06f else 1f,
-            )
-            .clip(RoundedCornerShape(SlugYardTvMetrics.PillCornerRadius))
-            .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
-            .focusProperties {
-                downFocusRequester?.let { down = it }
-                upFocusRequester?.let { up = it }
-            }
-            .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown && onForceDown != null) {
-                    onForceDown()
-                } else {
-                    false
-                }
-            }
-            .background(if (focused || selected) SlugYardPalette.SurfaceElevated else Color.Transparent)
-            .then(
-                when {
-                    focused -> Modifier.border(3.dp, SlugYardPalette.FocusRing, RoundedCornerShape(SlugYardTvMetrics.PillCornerRadius))
-                    selected -> Modifier.border(2.dp, SlugYardPalette.Accent, RoundedCornerShape(SlugYardTvMetrics.PillCornerRadius))
-                    else -> Modifier
-                },
-            )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = {
-                    ExperimentalDiagnostics.event("navigation", "root_button_clicked", mapOf("label" to label))
-                    onClick()
-                },
-            )
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = when {
-                selected -> SlugYardPalette.OnCanvas
-                focused -> SlugYardPalette.OnCanvas
-                else -> SlugYardPalette.OnCanvasMuted
-            },
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Medium,
-        )
-    }
-}
-
 private fun resolveMetadataAddonId(registry: AddonRegistryState): String? {
     fun looksLikeCinemeta(addon: com.sluggyard.tv.core.addonprotocol.ManagedAddon): Boolean {
         val haystacks = listOf(
@@ -3656,6 +3450,21 @@ private fun inferSeriesParentId(contentId: String, season: Int?, episode: Int?):
  * Details chrome from a *previous* title must not paint Finding when Continue Watching
  * (or Search) skips Details. Only reuse Details art when ids clearly match.
  */
+private fun StreamScoringEngine.Context.describedBy(
+    lookup: com.sluggyard.tv.ui.app.streams.DigitalReleaseLookup?,
+    streams: RootDestination.Streams,
+    details: DetailsState?,
+): StreamScoringEngine.Context {
+    // The title page already shows the year, so the check works even when TMDB is unreachable.
+    val pageYear = details
+        ?.takeIf { !it.isSeries && it.id.equals(streams.id, ignoreCase = true) }
+        ?.let { RELEASE_YEAR.find(it.metadata)?.value?.toIntOrNull() }
+    return lookup?.describe(this, streams.id, streams.season, streams.episode, pageYear)
+        ?: copy(releaseYear = pageYear, season = streams.season, episode = streams.episode)
+}
+
+private val RELEASE_YEAR = Regex("""\b(?:19|20)\d{2}\b""")
+
 private fun detailsArtMatchingStreams(
     streams: RootDestination.Streams,
     details: DetailsState?,
@@ -3683,10 +3492,18 @@ private fun playPreparingArtForStreams(
     )
 }
 
+private const val NextSourceMessage = "That one didn't start. Trying the next best."
+private const val NoSourceMessage = "No working source found right now."
+
 private const val MaxHomeRowPosters = 32
 private const val MaxNextUpOrderResolutions = 12
 /** Cap how many debrid resolve attempts auto-pick will burn before surfacing Sources. */
-private const val MaxAutoPickResolveAttempts = 3
+private const val MaxAutoPickResolveAttempts = 6
+
+// Resolution failures (still-downloading, timeouts, network errors) exclude a stream only for
+// this long — the failure is infrastructure, not content. Subtitle-probe rejections stay
+// permanent because file contents don't change within a session.
+private const val AutoPickTransientRejectionTtlMs = 120_000L
 
 private sealed class AutoPickOutcome {
     data object Wait : AutoPickOutcome()
@@ -3775,17 +3592,17 @@ private fun StreamGroup.isAioStreamsGroup(): Boolean {
 }
 
 /** Home cold-start splash: let TMDB/addon fanout finish before focus hits a partial shelf list. */
-private const val HomeSplashMinDurationMs = 5_500L
-private const val HomeSplashMaxDurationMs = 18_000L
+private const val HomeSplashMinDurationMs = 400L
+private const val HomeSplashMaxDurationMs = 8_000L
 /**
  * After shelves settle, Coil must actually finish first-rail poster decodes.
  * Used only as a soft floor before giving up when the network is slow.
  */
-private const val HomeSplashPosterPreloadMs = 4_500L
-private const val HomeSplashWarmShelfCount = 2
-private const val HomeSplashWarmPostersPerShelf = 14
+private const val HomeSplashPosterPreloadMs = 2_000L
+private const val HomeSplashWarmShelfCount = 1
+private const val HomeSplashWarmPostersPerShelf = 8
 private const val HomeSplashWarmMaxPosters = 28
-private const val HomeSplashWarmMinSuccess = 10
+private const val HomeSplashWarmMinSuccess = 5
 
 private fun HomeCatalogState.toScreenState(
     cwRows: List<com.sluggyard.tv.core.watchstate.CwRailRow>,
@@ -3796,7 +3613,8 @@ private fun HomeCatalogState.toScreenState(
             id = "${row.key.addonId}:${row.key.catalogId}",
             title = row.title,
             // Cap eagerly so Home LazyRows stay bounded even when an addon dumps a huge catalog.
-            posters = content.posters.take(MaxHomeRowPosters),
+            // A repeated id would crash the row: ids are its item keys.
+            posters = content.posters.distinctBy { it.id }.take(MaxHomeRowPosters),
         )
     }
     val catalogPostersById = catalogRows.flatMap { it.posters }.associateBy(HomePoster::id)
@@ -3904,43 +3722,39 @@ private fun HomeState.forBrowse(
     filter: BrowseFilter,
     libraryWatch: LibraryWatchState,
 ): HomeState {
-    val posters = if (filter == BrowseFilter.WATCHLIST && libraryWatch.libraryEntries.isNotEmpty()) {
-        libraryWatch.libraryEntries.map { entry ->
-            com.sluggyard.tv.ui.app.home.HomePoster(
-                id = entry.id,
-                title = entry.title,
-                imageUrl = entry.imageUrl,
-                contentType = entry.contentType,
-                addonId = entry.addonId,
-            )
+    fun HomePoster.matches(): Boolean {
+        val type = contentType.orEmpty().trim().lowercase()
+        return when (filter) {
+            BrowseFilter.MOVIES -> type in setOf("movie", "movies", "film", "films")
+            BrowseFilter.TV_SHOWS -> type in setOf("series", "show", "shows", "tv", "tvshow", "tvshows")
+            BrowseFilter.WATCHLIST -> id in libraryWatch.libraryIds
         }
-    } else {
-        rows.filterNot { it.id == "continue_watching" }.flatMap { it.posters }
     }
-        .filter { poster ->
-            val contentType = poster.contentType.orEmpty().trim().lowercase()
-            when (filter) {
-                BrowseFilter.MOVIES -> contentType in setOf("movie", "movies", "film", "films")
-                BrowseFilter.TV_SHOWS -> contentType in setOf("series", "show", "shows", "tv", "tvshow", "tvshows")
-                BrowseFilter.WATCHLIST -> poster.id in libraryWatch.libraryIds
-            }
+    val catalogRows = rows.filterNot { it.id == "continue_watching" }
+    val browseRows = when {
+        filter != BrowseFilter.WATCHLIST -> catalogRows
+            .map { row -> row.copy(posters = row.posters.filter(HomePoster::matches)) }
+            .filter { it.posters.isNotEmpty() }
+        else -> {
+            val posters = libraryWatch.libraryEntries.map { entry ->
+                HomePoster(
+                    id = entry.id,
+                    title = entry.title,
+                    imageUrl = entry.imageUrl,
+                    contentType = entry.contentType,
+                    addonId = entry.addonId,
+                )
+            }.ifEmpty { catalogRows.flatMap { it.posters } }
+                .filter(HomePoster::matches)
+                .distinctBy { it.id }
+            if (posters.isEmpty()) emptyList() else listOf(HomeRow(filter.name, filter.title(), posters))
         }
-    val rows = if (posters.isEmpty()) {
-        emptyList()
-    } else {
-        listOf(HomeRow(filter.name, filter.title(), posters.distinctBy { it.id }))
     }
     return copy(
         hero = null,
         heroCandidates = emptyList(),
-        rows = rows,
-        statusMessage = if (rows.isEmpty()) {
-            when (filter) {
-                BrowseFilter.WATCHLIST -> "Your watchlist is empty."
-                else -> "No ${filter.title().lowercase()} are available yet."
-            }
-        } else null,
-        isLoading = false,
+        rows = browseRows,
+        statusMessage = if (browseRows.isEmpty() && !isLoading) "Nothing here yet." else null,
     )
 }
 

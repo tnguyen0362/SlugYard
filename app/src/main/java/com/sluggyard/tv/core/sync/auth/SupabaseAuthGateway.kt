@@ -62,7 +62,7 @@ class DefaultSupabaseAuthGateway(
             method = "POST",
             body = "{\"email\":${jsonString(normalizedEmail)},\"password\":${jsonString(password)}}",
         )
-        return persistSession(response)
+        return persistSession(response).also { rememberVaultKey(it, password) }
     }
 
     override suspend fun signUp(email: String, password: String): SyncResult<SupabaseSession> {
@@ -75,7 +75,7 @@ class DefaultSupabaseAuthGateway(
             method = "POST",
             body = "{\"email\":${jsonString(normalizedEmail)},\"password\":${jsonString(password)}}",
         )
-        return persistSession(response)
+        return persistSession(response).also { rememberVaultKey(it, password) }
     }
 
     override suspend fun refresh(): SyncResult<SupabaseSession> {
@@ -156,6 +156,13 @@ class DefaultSupabaseAuthGateway(
             response == null || response.isSuccessful || response.code == 401 -> SyncResult.Success(Unit)
             else -> response.toFailure()
         }
+    }
+
+    /** The password is only available here, so the vault key is made now. */
+    private suspend fun rememberVaultKey(result: SyncResult<SupabaseSession>, password: String) {
+        val session = (result as? SyncResult.Success)?.value ?: return
+        val key = withContext(Dispatchers.Default) { CredentialVault.deriveKey(password, session.userId) }
+        sessions.writeVaultKey(session.userId, key)
     }
 
     private suspend fun persistSession(

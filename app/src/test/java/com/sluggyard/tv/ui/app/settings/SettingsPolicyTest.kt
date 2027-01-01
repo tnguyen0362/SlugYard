@@ -18,6 +18,7 @@ class SettingsPolicyTest {
                 SettingsCategory.Display,
                 SettingsCategory.Subtitles,
                 SettingsCategory.Audio,
+                SettingsCategory.Sources,
                 SettingsCategory.About,
             ),
             SettingsPolicy.categories,

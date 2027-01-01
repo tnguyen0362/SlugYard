@@ -31,7 +31,12 @@ internal fun PlayerRuntimeController.attachMpvView(view: MpvPlayerSurfaceView?) 
     runCatching {
         performPendingMpvHardRestartIfNeeded(view)
         view.applyHardwareDecodeMode(mpvHardwareDecodeModeSetting)
-        view.setMedia(currentStreamUrl, currentHeaders)
+        // A surface rebuilt while paused keeps its place and stays paused.
+        view.setMedia(
+            currentStreamUrl,
+            currentHeaders,
+            _uiState.value.pendingSeekPosition ?: stoppedPositionMs.takeIf { userPausedManually } ?: 0L,
+        )
         view.setPlaybackSpeed(_uiState.value.playbackSpeed)
         view.applyAudioAmplificationDb(_uiState.value.audioAmplificationDb)
         view.applyAudioLanguagePreferences(mpvPreferredAudioLanguages)
@@ -48,9 +53,10 @@ internal fun PlayerRuntimeController.attachMpvView(view: MpvPlayerSurfaceView?) 
         view.applySubtitleStyle(_uiState.value.subtitleStyle)
         view.setSubtitleDelayMs(_uiState.value.subtitleDelayMs)
         view.applyAspectMode(_uiState.value.aspectMode)
-        view.setPaused(false)
+        view.setPaused(userPausedManually)
         applyPendingMpvSeekIfNeeded(view)
         hasRenderedFirstFrame = false
+        lastMpvTimePosMs = 0L
         resetMpvTrackDiscoveryWindow()
         _uiState.update {
             it.copy(
@@ -151,7 +157,11 @@ internal fun PlayerRuntimeController.initializeMpvPlayer(
         )
         performPendingMpvHardRestartIfNeeded(view)
         view.applyHardwareDecodeMode(mpvHardwareDecodeModeSetting)
-        val initialResumePosition = resolvePendingInitialResumePosition()
+        val initialResumePosition = resolvePendingInitialResumePosition().takeIf { it > 0L }
+            ?: _uiState.value.pendingSeekPosition?.takeIf { it > 0L }
+            ?: 0L
+        // Opened after the TV went off, or rebuilt while paused: wait for Play.
+        val startPaused = userPausedManually
         playbackAnalyticsDiagnostics.setStartupStartPosition(initialResumePosition)
         // The MPV surface is retained across episode changes; reset the bounded
         // discovery window on every load, not only when the surface attaches.
@@ -181,10 +191,12 @@ internal fun PlayerRuntimeController.initializeMpvPlayer(
         view.applySubtitleStyle(_uiState.value.subtitleStyle)
         view.setSubtitleDelayMs(_uiState.value.subtitleDelayMs)
         view.applyAspectMode(_uiState.value.aspectMode)
-        view.setPaused(false)
+        view.setPaused(startPaused)
         applyPendingMpvSeekIfNeeded(view)
 
         hasRenderedFirstFrame = false
+        lastMpvTimePosMs = 0L
+        resetStarvationTracking()
         _uiState.update {
             it.copy(
                 isBuffering = true,
@@ -198,6 +210,13 @@ internal fun PlayerRuntimeController.initializeMpvPlayer(
             )
         }
         cancelPauseOverlay()
+        if (startPaused) {
+            _uiState.update {
+                it.copy(isBuffering = false, isPlaying = false, showLoadingOverlay = false, showControls = true)
+            }
+            updateMpvAvailableTracks()
+            return@runCatching
+        }
         startProgressUpdates()
         startWatchProgressSaving()
         updateMpvAvailableTracks()
@@ -237,6 +256,13 @@ private fun String.safeMpvTraceHost(): String {
 internal fun PlayerRuntimeController.pauseForLifecycle() {
     // Mark backgrounded so onPlayerError can defer recovery until onResume.
     isInBackground = true
+    notePlaybackStopped()
+    if (cancelPlaybackRecovery()) {
+        // Turned off in the middle of a repair: finish it with a fresh start on the next Play.
+        needsFreshStart = true
+        if (stoppedPositionMs <= 0L) stoppedPositionMs = _uiState.value.pendingSeekPosition ?: 0L
+        _uiState.update { it.copy(isBuffering = false, showLoadingOverlay = false, showControls = true) }
+    }
 
     // Drop the MediaSession so the system doesn't route media commands (play/pause,
     // audio focus) to this player while the app is backgrounded.
@@ -278,12 +304,11 @@ internal fun PlayerRuntimeController.resumeForLifecycle() {
         pendingBackgroundCrashRecovery = false
         val savedPosition = backgroundCrashSavedPositionMs
         backgroundCrashSavedPositionMs = 0L
-        if (savedPosition > 0L) {
-            _uiState.update { it.copy(pendingSeekPosition = savedPosition) }
-        }
-        if (currentStreamUrl.isNotEmpty()) {
-            initializePlayer(currentStreamUrl, currentHeaders, startPaused = true)
-        }
+        // Rebuilding right here raced Wi-Fi coming back after standby and used the old link.
+        // Show the paused screen instead; Play opens the title afresh.
+        if (savedPosition > 0L) stoppedPositionMs = savedPosition
+        needsFreshStart = true
+        _uiState.update { it.copy(isBuffering = false, showLoadingOverlay = false, isPlaying = false, showControls = true) }
         return
     }
 
@@ -602,8 +627,11 @@ internal fun PlayerRuntimeController.isUsingMpvEngine(): Boolean {
 }
 
 internal fun PlayerRuntimeController.currentPlaybackPositionMs(): Long? {
-    return if (isUsingMpvEngine()) mpvView?.currentPositionMs()
-    else _exoPlayer?.currentPosition
+    return if (isUsingMpvEngine()) {
+        mpvView?.timePosMsOrNull() ?: lastMpvTimePosMs.takeIf { it > 0L }
+    } else {
+        _exoPlayer?.currentPosition
+    }
 }
 
 internal fun PlayerRuntimeController.currentPlaybackDurationMs(): Long {

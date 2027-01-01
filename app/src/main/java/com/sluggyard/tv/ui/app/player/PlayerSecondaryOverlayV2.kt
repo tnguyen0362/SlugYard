@@ -1,5 +1,6 @@
 package com.sluggyard.tv.ui.app.player
 
+import com.sluggyard.tv.ui.design.glassPanel
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,7 +64,10 @@ import com.sluggyard.tv.ui.design.SlugYardPalette
 import com.sluggyard.tv.ui.design.SlugYardTvMetrics
 import com.sluggyard.tv.ui.app.details.DetailsEpisode
 import com.sluggyard.tv.ui.app.details.NetflixEpisodeRow
+import com.sluggyard.tv.ui.app.ButtonStyle
+import com.sluggyard.tv.ui.app.TvButton
 import com.sluggyard.tv.ui.app.seasonDisplayLabel
+import com.sluggyard.tv.ui.app.streams.VersionItem
 import com.sluggyard.tv.ui.app.streams.DigitalReleasePolicy
 import com.sluggyard.tv.ui.app.streams.StreamCandidate
 import com.sluggyard.tv.ui.app.streams.StreamGroup
@@ -144,36 +148,41 @@ fun PlayerSecondaryOverlayV2(
     }
     // Only seed focus when the panel / first content appears — not on every
     // sourceLoading flip or ranked-list refresh (that stole D-pad scroll).
+    // Only once per panel: changing season reloads the list, and the cursor belongs on the season.
+    var contentSeeded by remember(state.panel) { mutableStateOf(false) }
     LaunchedEffect(state.panel, hasFirstContent) {
-        if (hasFirstContent) firstFocusRequester.requestPlayerFocus()
-        else refreshFocusRequester.requestPlayerFocus()
+        if (contentSeeded) return@LaunchedEffect
+        if (hasFirstContent) {
+            contentSeeded = true
+            firstFocusRequester.requestPlayerFocus()
+        } else {
+            refreshFocusRequester.requestPlayerFocus()
+        }
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = .62f)),
+            .background(SlugYardPalette.Canvas.copy(alpha = .35f)),
     ) {
         val isEpisodes = state.panel == PlayerSecondaryPanel.EPISODES
         Column(
             modifier = Modifier
-                .align(if (isEpisodes) Alignment.CenterStart else Alignment.CenterEnd)
+                .align(Alignment.CenterEnd)
+                .padding(SlugYardTvMetrics.PanelInset)
                 .fillMaxHeight()
-                .fillMaxWidth(if (isEpisodes) 0.78f else 0.48f)
-                .then(if (isEpisodes) Modifier.padding(start = 40.dp, end = 24.dp) else Modifier.width(620.dp))
-                .background(
-                    if (isEpisodes) Color.Black.copy(alpha = 0.72f) else SlugYardPalette.Canvas,
-                )
-                .padding(if (isEpisodes) 28.dp else 28.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .width(620.dp)
+                .glassPanel(RoundedCornerShape(SlugYardTvMetrics.SheetCornerRadius))
+                .padding(start = 24.dp, end = 24.dp, top = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = when (state.panel) {
-                            PlayerSecondaryPanel.SOURCES -> "Sources"
+                            PlayerSecondaryPanel.SOURCES -> "Versions"
                             PlayerSecondaryPanel.EPISODES -> seasonDisplayLabel(state.selectedSeason ?: state.seasons.firstOrNull() ?: 1)
-                            PlayerSecondaryPanel.EPISODE_SOURCES -> "Episode sources"
+                            PlayerSecondaryPanel.EPISODE_SOURCES -> "Versions of this episode"
                             PlayerSecondaryPanel.HIDDEN -> ""
                         },
                         style = MaterialTheme.typography.headlineMedium,
@@ -188,21 +197,13 @@ fun PlayerSecondaryOverlayV2(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (state.panel == PlayerSecondaryPanel.EPISODES) {
-                    OutlinedButton(
-                        onClick = actions.onReloadEpisodes,
-                        modifier = Modifier.focusRequester(refreshFocusRequester),
-                    ) { Text("Refresh") }
-                } else {
-                    OutlinedButton(
-                        onClick = actions.onReloadSources,
-                        modifier = Modifier.focusRequester(refreshFocusRequester),
-                    ) { Text("Refresh") }
-                }
-                OutlinedButton(
-                    onClick = actions.onDismiss,
-                    modifier = Modifier.focusRequester(closeFocusRequester),
-                ) { Text("Close") }
+                TvButton(
+                    "Refresh",
+                    if (isEpisodes) actions.onReloadEpisodes else actions.onReloadSources,
+                    style = ButtonStyle.Ghost,
+                    focusRequester = refreshFocusRequester,
+                )
+                TvButton("Close", actions.onDismiss, style = ButtonStyle.Ghost, focusRequester = closeFocusRequester)
             }
 
             when (state.panel) {
@@ -308,13 +309,29 @@ private fun ColumnScope.SourceContent(
         }
         candidates = next
     }
+    // A version that fails leaves the list together with the cursor; move on to the next best one.
+    var handledFailures by remember(state.panel) { mutableStateOf(state.failedSourceIds.size) }
+    LaunchedEffect(candidates, state.failedSourceIds) {
+        if (state.failedSourceIds.size <= handledFailures || candidates.isEmpty()) return@LaunchedEffect
+        if (candidates.any { it.id in state.failedSourceIds }) return@LaunchedEffect
+        handledFailures = state.failedSourceIds.size
+        firstFocusRequester.requestPlayerFocus()
+    }
+    // Different sources can reuse an id, and a repeated key crashes the list.
+    val keyedCandidates = remember(candidates) {
+        val seen = mutableMapOf<String, Int>()
+        candidates.map { candidate ->
+            val repeat = seen.merge(candidate.id, 1, Int::plus)!! - 1
+            (if (repeat == 0) candidate.id else "${candidate.id}~$repeat") to candidate
+        }
+    }
     var seededInitialFocus by remember(state.panel) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     // Keep feedback visible while candidates remain listed (prepare can take ~45s on TorBox).
     if (state.sourceError != null) {
         Text(state.sourceError, color = SlugYardPalette.Danger)
     } else if (state.resolvingSource) {
-        Text("Resolving source…", color = SlugYardPalette.OnCanvasMuted)
+        Text("Starting this version", color = SlugYardPalette.OnCanvasMuted)
     }
     if (candidates.isNotEmpty()) {
         LazyColumn(
@@ -326,20 +343,23 @@ private fun ColumnScope.SourceContent(
                 .focusGroup(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(candidates, key = { it.id }) { candidate ->
-                val isFirst = candidate.id == candidates.firstOrNull()?.id
-                StreamCandidateButton(
-                    candidate = candidate,
+            itemsIndexed(keyedCandidates, key = { _, keyed -> keyed.first }) { index, (_, candidate) ->
+                val isFirst = index == 0
+                VersionItem(
+                    stream = candidate,
                     onClick = { actions.onSelectSource(candidate) },
-                    focusRequester = if (isFirst) firstFocusRequester else null,
-                    onPlaced = if (isFirst) {
-                        {
+                    focusRequester = firstFocusRequester.takeIf { isFirst },
+                    qualityWidth = 132.dp,
+                    modifier = if (isFirst) {
+                        Modifier.onGloballyPositioned {
                             if (!seededInitialFocus) {
                                 seededInitialFocus = true
                                 runCatching { firstFocusRequester.requestFocus() }
                             }
                         }
-                    } else null,
+                    } else {
+                        Modifier
+                    },
                 )
             }
         }
@@ -347,13 +367,13 @@ private fun ColumnScope.SourceContent(
         val message = when {
             state.sourceLoading ||
                 state.sourceGroups.any { it.state is StreamGroupState.Loading } ->
-                "Finding sources..."
+                "Looking for versions"
             state.sourceError != null -> state.sourceError
             state.sourceGroups.any { it.state is StreamGroupState.Error } ->
                 state.sourceGroups.firstNotNullOfOrNull { (it.state as? StreamGroupState.Error)?.message }
-            else -> "No sources available"
+            else -> "No other version found"
         }
-        Text(message ?: "No sources available", color = if (state.sourceError != null) SlugYardPalette.Danger else SlugYardPalette.OnCanvasMuted)
+        Text(message ?: "No other version found", color = if (state.sourceError != null) SlugYardPalette.Danger else SlugYardPalette.OnCanvasMuted)
     }
 }
 
@@ -366,23 +386,19 @@ private fun EpisodeContent(
     if (state.seasons.size > 1) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(state.seasons, key = { it }) { season ->
-                FilterChip(
+                TvButton(
+                    seasonDisplayLabel(season),
+                    { actions.onSelectSeason(season) },
+                    style = ButtonStyle.Ghost,
                     selected = state.selectedSeason == season,
-                    onClick = { actions.onSelectSeason(season) },
-                    label = { Text(seasonDisplayLabel(season)) },
                 )
             }
         }
     }
-    Text(
-        text = "${state.episodes.size} Episodes",
-        style = MaterialTheme.typography.titleMedium,
-        color = SlugYardPalette.OnCanvasMuted,
-    )
     if (state.episodeSourceId != null && (state.sourceLoading || state.sourceError != null)) {
         Text(
             text = when {
-                state.sourceLoading -> "Finding a playable source..."
+                state.sourceLoading -> "Finding the best version"
                 else -> state.sourceError ?: "Episode playback could not start"
             },
             color = if (state.sourceError != null) SlugYardPalette.Danger else SlugYardPalette.OnCanvasMuted,
@@ -401,7 +417,7 @@ private fun EpisodeContent(
     } else {
         Text(
             text = when {
-                state.episodeLoading -> "Loading episodes..."
+                state.episodeLoading -> "Loading episodes"
                 state.episodeError != null -> state.episodeError
                 else -> "No episodes available"
             },
@@ -411,152 +427,9 @@ private fun EpisodeContent(
 }
 
 @Composable
-private fun StreamCandidateButton(
-    candidate: StreamCandidate,
-    onClick: () -> Unit,
-    focusRequester: FocusRequester?,
-    onPlaced: (() -> Unit)? = null,
-) {
-    val interaction = remember(candidate.id) { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(8.dp)
-    val detailLine = StreamPresentation.detailLine(candidate)
-    val cacheLabel = StreamPresentation.cacheLabel(candidate.cacheState)
-    var lastActivateAt by remember { mutableStateOf(0L) }
-    fun fire() {
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastActivateAt < 400L) return
-        lastActivateAt = now
-        android.util.Log.i(
-            "SlugYardManualResolve",
-            "player_row_select id=${candidate.id} src=${candidate.sourceLabel}",
-        )
-        onClick()
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 64.dp)
-            .then(focusRequester?.let(Modifier::focusRequester) ?: Modifier)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = { fire() },
-            )
-            .onKeyEvent { event ->
-                // Fire on KeyDown — same leanback fix as StreamsScreen rows.
-                val isSelect = event.key == Key.DirectionCenter ||
-                    event.key == Key.Enter ||
-                    event.key == Key.NumPadEnter
-                when {
-                    isSelect && event.type == KeyEventType.KeyDown -> {
-                        fire()
-                        true
-                    }
-                    isSelect -> true
-                    else -> false
-                }
-            }
-            .background(
-                if (focused) SlugYardPalette.SurfaceElevated else SlugYardPalette.Surface,
-                shape,
-            )
-            .then(
-                if (focused) {
-                    Modifier.border(SlugYardTvMetrics.FocusRingWidth, SlugYardPalette.FocusRing, shape)
-                } else {
-                    Modifier
-                },
-            )
-            .onGloballyPositioned { onPlaced?.invoke() }
-            .semantics {
-                contentDescription = listOfNotNull(candidate.title, detailLine, cacheLabel)
-                    .joinToString(", ")
-                role = Role.Button
-            }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            text = candidate.title,
-            color = if (focused) SlugYardPalette.OnCanvas else SlugYardPalette.OnCanvasMuted,
-            textAlign = TextAlign.Start,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (detailLine.isNotBlank()) {
-            Text(
-                text = detailLine,
-                color = SlugYardPalette.OnCanvasMuted,
-                textAlign = TextAlign.Start,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (candidate.badges.isNotEmpty() || candidate.videoSizeBytes != null) {
-            StreamBadgeChips(
-                badges = candidate.badges,
-                fileSizeBytes = candidate.videoSizeBytes,
-                showFileSizeBadge = candidate.videoSizeBytes != null,
-                focused = focused,
-            )
-        }
-        if (cacheLabel != null) {
-            Text(
-                text = cacheLabel,
-                color = when (candidate.cacheState) {
-                    StreamCacheState.CACHED -> SlugYardPalette.Accent
-                    else -> SlugYardPalette.OnCanvasMuted
-                },
-                textAlign = TextAlign.Start,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-    }
+private fun SourceAddonChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    TvButton(label, onClick, style = ButtonStyle.Ghost, selected = selected)
 }
-
-@Composable
-private fun SourceAddonChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    var focused by remember(label) { mutableStateOf(false) }
-    val shape = RoundedCornerShape(SlugYardTvMetrics.ButtonCornerRadius)
-    val bg = if (selected) SoftYardAccentFill else SlugYardPalette.SurfaceElevated
-    val fg = when {
-        selected -> Color.Black
-        focused -> SlugYardPalette.OnCanvas
-        else -> SoftYardChipLabel
-    }
-    val border = when {
-        focused -> SlugYardPalette.FocusRing
-        selected -> SlugYardPalette.Accent
-        else -> SoftYardChipBorder
-    }
-    Box(
-        modifier = Modifier
-            .onFocusChanged { focused = it.isFocused }
-            .border(if (focused) SlugYardTvMetrics.FocusRingWidth else 2.dp, border, shape)
-            .background(bg, shape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-    ) {
-        Text(
-            text = label,
-            color = fg,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.SemiBold,
-            maxLines = 1,
-        )
-    }
-}
-
-private val SoftYardAccentFill = Color(0xFFF2C94C)
-private val SoftYardChipLabel = Color(0xFFF5F5F1)
-private val SoftYardChipBorder = Color(0xFF6B6B6B)
 
 /**
  * In-Sources audio preference strip. Re-ranks the list live via
@@ -579,9 +452,9 @@ private fun AudioLayoutStrip(
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
     ) {
         Text(
-            "Audio",
+            "Prefer",
             style = MaterialTheme.typography.labelLarge,
-            color = SoftYardChipLabel,
+            color = SlugYardPalette.OnCanvasMuted,
         )
         options.forEach { (layout, label) ->
             SourceAddonChip(

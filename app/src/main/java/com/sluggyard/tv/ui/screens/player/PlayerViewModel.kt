@@ -15,6 +15,7 @@ import com.sluggyard.tv.core.player.SubtitleFileCache
 import com.sluggyard.tv.core.player.SubtitleInput
 import com.sluggyard.tv.core.streamresolution.ResolvedPlaybackSource
 import com.sluggyard.tv.domain.model.Subtitle
+import com.sluggyard.tv.domain.model.Video
 import com.sluggyard.tv.core.player.TrailerPlayerPool
 import com.sluggyard.tv.core.streams.StreamBadgePresentation
 import com.sluggyard.tv.core.tmdb.TmdbMetadataService
@@ -188,6 +189,10 @@ class PlayerViewModel @Inject constructor(
         controller.rewriteSubtitleSearchHandler = handler
     }
 
+    fun setNextEpisodeHandler(handler: (() -> Boolean)?) {
+        controller.nextEpisodeHandler = handler
+    }
+
     fun setRewriteSubtitleLanguageHandler(handler: ((String?) -> Unit)?) {
         controller.rewriteSubtitleLanguageHandler = handler
     }
@@ -206,6 +211,11 @@ class PlayerViewModel @Inject constructor(
 
     fun configureLaunch(source: ResolvedPlaybackSource) {
         controller.configureLaunch(source)
+    }
+
+    /** Episode rows from Details, used when the player catalog list has no successor. */
+    fun supplySeriesEpisodeList(videos: List<Video>) {
+        controller.supplySeriesEpisodeList(videos)
     }
 
     fun contentGenres(): String? = controller.effectiveContentGenres()

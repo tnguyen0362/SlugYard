@@ -1,15 +1,14 @@
 package com.sluggyard.tv.ui.app.streams
 
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,16 +33,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sluggyard.tv.core.streamresolution.StreamCacheState
 import com.sluggyard.tv.domain.model.StreamBadge
-import com.sluggyard.tv.ui.app.ButtonStyle
 import com.sluggyard.tv.ui.app.TvButton
 import com.sluggyard.tv.ui.app.requestFocusReliably
 import com.sluggyard.tv.ui.components.StreamBadgeChips
@@ -84,19 +83,46 @@ data class StreamGroup(
     val state: StreamGroupState,
 )
 
-private sealed interface StreamListItem {
+/** Rows of the Versions list, in reading order. */
+internal sealed interface VersionRow {
     val key: String
 
-    data class AddonHeader(val title: String, val scope: String) : StreamListItem {
-        override val key: String = "header:$scope"
+    data class Heading(val title: String) : VersionRow {
+        override val key = "heading:$title"
     }
 
-    data class Status(val message: String, val color: Color, val scope: String) : StreamListItem {
-        override val key: String = "status:$scope"
-    }
+    data class Version(val stream: StreamCandidate, override val key: String) : VersionRow
+}
 
-    data class Candidate(val stream: StreamCandidate, val scope: String) : StreamListItem {
-        override val key: String = "candidate:$scope:${stream.id}"
+/**
+ * Every source, grouped by what matters to the viewer: whether it plays now, then quality. Keys
+ * never include position, because sources keep arriving while the viewer is already on a row; a
+ * positional key would dispose that row and drop focus.
+ */
+internal fun versionRows(groups: List<StreamGroup>): List<VersionRow> {
+    val seen = HashMap<String, Int>()
+    val versions = groups.flatMap { group ->
+        (group.state as? StreamGroupState.Content)?.streams.orEmpty().map { stream ->
+            val base = "${group.addonId}:${stream.id}"
+            val count = seen.merge(base, 1, Int::plus) ?: 1
+            VersionRow.Version(stream, if (count == 1) base else "$base~$count")
+        }
+    }.sortedWith(
+        compareByDescending<VersionRow.Version> { StreamPresentation.qualityRank(it.stream) }
+            .thenByDescending { it.stream.videoSizeBytes ?: 0L },
+    )
+    val (ready, later) = versions.partition {
+        it.stream.cacheState == StreamCacheState.CACHED || it.stream.cacheState == StreamCacheState.NOT_APPLICABLE
+    }
+    return buildList {
+        if (ready.isNotEmpty()) {
+            add(VersionRow.Heading("Ready to play"))
+            addAll(ready)
+        }
+        if (later.isNotEmpty()) {
+            add(VersionRow.Heading("May need to download first"))
+            addAll(later)
+        }
     }
 }
 
@@ -111,71 +137,22 @@ fun StreamsScreen(
     modifier: Modifier = Modifier,
 ) {
     BackHandler(enabled = true, onBack = onBack)
-    val context = LocalContext.current
     val backFocusRequester = remember { FocusRequester() }
     val localFirstFocusRequester = remember { FocusRequester() }
-    val firstCandidateFocusRequester = contentFocusRequester ?: localFirstFocusRequester
+    val firstFocusRequester = contentFocusRequester ?: localFirstFocusRequester
     val listState = rememberLazyListState()
-    var seededInitialFocus by remember(title) { mutableStateOf(false) }
+    val rows = remember(groups) { versionRows(groups) }
+    val firstVersionIndex = rows.indexOfFirst { it is VersionRow.Version }
+    val loading = groups.isEmpty() || groups.any { it.state is StreamGroupState.Loading }
+    var seededFocus by remember(title) { mutableStateOf(false) }
 
-    val listItems = remember(groups, filtersEmptiedList) {
-        buildList {
-            if (filtersEmptiedList) {
-                add(
-                    StreamListItem.Status(
-                        "No sources match your link filters. Open Settings → Sources to adjust.",
-                        Color(0xFFFFB74D),
-                        "filters",
-                    ),
-                )
-            }
-            groups.forEach { group ->
-                add(StreamListItem.AddonHeader(group.addonName, group.addonId))
-                when (val state = group.state) {
-                    StreamGroupState.Loading ->
-                        add(StreamListItem.Status("Searching this source...", SlugYardPalette.OnCanvasMuted, group.addonId))
-                    StreamGroupState.Empty ->
-                        add(
-                            StreamListItem.Status(
-                                if (filtersEmptiedList) {
-                                    "Hidden by link filters"
-                                } else {
-                                    "No streams returned"
-                                },
-                                SlugYardPalette.OnCanvasMuted,
-                                group.addonId,
-                            ),
-                        )
-                    is StreamGroupState.Error ->
-                        add(StreamListItem.Status(state.message, SlugYardPalette.Danger, group.addonId))
-                    is StreamGroupState.Content ->
-                        state.streams.forEach { stream -> add(StreamListItem.Candidate(stream, group.addonId)) }
-                }
-            }
-        }
-    }
-    // Keys must NOT include the list position. Sources stream in while the user is already
-    // focused on a row; a positional key shifted every row below a growing group, so Compose
-    // disposed the focused row, focus was lost and the D-pad went dead until Back.
-    val listKeys = remember(listItems) {
-        val seen = HashMap<String, Int>()
-        listItems.map { item ->
-            val n = seen.merge(item.key, 1, Int::plus) ?: 1
-            if (n == 1) item.key else "${item.key}~$n"
-        }
-    }
-    val firstCandidateIndex = listItems.indexOfFirst { it is StreamListItem.Candidate }
-    val hasCandidates = firstCandidateIndex >= 0
-
-    LaunchedEffect(hasCandidates, seededInitialFocus) {
-        if (seededInitialFocus) return@LaunchedEffect
-        if (hasCandidates) {
-            if (firstCandidateFocusRequester.requestFocusReliably(retries = 8)) {
-                seededInitialFocus = true
-                runCatching { listState.scrollToItem(firstCandidateIndex.coerceAtLeast(0)) }
-            }
-        } else if (backFocusRequester.requestFocusReliably(retries = 8)) {
-            seededInitialFocus = true
+    LaunchedEffect(firstVersionIndex >= 0, loading) {
+        if (seededFocus) return@LaunchedEffect
+        if (firstVersionIndex >= 0) {
+            listState.scrollToItem(0)
+            seededFocus = firstFocusRequester.requestFocusReliably(retries = 8)
+        } else {
+            backFocusRequester.requestFocusReliably(retries = 8)
         }
     }
 
@@ -183,182 +160,137 @@ fun StreamsScreen(
         modifier = modifier
             .fillMaxSize()
             .background(SlugYardPalette.Canvas)
-            .padding(
-                horizontal = SlugYardTvMetrics.ScreenHorizontalInset,
-                vertical = SlugYardTvMetrics.ScreenVerticalInset,
-            ),
+            .padding(start = SlugYardTvMetrics.ScreenHorizontalInset, top = 30.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(end = SlugYardTvMetrics.ScreenHorizontalInset),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Column(Modifier.weight(1f)) {
+                Text("Versions", style = MaterialTheme.typography.displaySmall, color = SlugYardPalette.OnCanvas)
+                Text(
+                    when {
+                        loading -> "$title. Still looking, more may appear."
+                        else -> "$title. You rarely need this: Play picks the best one for you."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SlugYardPalette.OnCanvasMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TvButton("Back", onBack, focusRequester = backFocusRequester)
+        }
+        if (rows.isEmpty() && !loading) {
+            val errors = groups.mapNotNull { (it.state as? StreamGroupState.Error)?.message }
             Text(
-                text = "Choose a stream",
-                style = MaterialTheme.typography.headlineLarge,
-                modifier = Modifier.weight(1f).padding(top = 8.dp),
-            )
-            TvButton(
-                label = "Back",
-                onClick = onBack,
-                style = ButtonStyle.Secondary,
-                focusRequester = backFocusRequester,
+                when {
+                    filtersEmptiedList ->
+                        "Your quality limits hide every version of this. Change them in Settings, Picture and sound."
+                    errors.isNotEmpty() -> "The sources could not be reached. Go back and try again in a minute."
+                    else -> "No version of this has been found yet."
+                },
+                modifier = Modifier.padding(top = 40.dp, end = 80.dp),
+                style = MaterialTheme.typography.titleMedium,
+                color = SlugYardPalette.OnCanvasMuted,
             )
         }
-        Text(
-            title,
-            style = MaterialTheme.typography.bodyLarge,
-            color = SlugYardPalette.OnCanvasMuted,
-            modifier = Modifier.padding(bottom = 12.dp),
-        )
         LazyColumn(
             state = listState,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .focusGroup(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(top = 14.dp).focusGroup(),
+            contentPadding = PaddingValues(end = SlugYardTvMetrics.ScreenHorizontalInset, bottom = 40.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            itemsIndexed(
-                items = listItems,
-                key = { index, _ -> listKeys[index] },
-            ) { index, item ->
-                when (item) {
-                    is StreamListItem.AddonHeader -> {
-                        Text(
-                            text = item.title,
-                            style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.padding(top = 10.dp),
-                        )
-                    }
-                    is StreamListItem.Status -> StreamStatusCard(item.message, item.color)
-                    is StreamListItem.Candidate -> {
-                        // Identical pattern to CloudManager rows (known-working TV clicks).
-                        StreamCandidateRow(
-                            stream = item.stream,
-                            focusRequester = if (index == firstCandidateIndex) {
-                                firstCandidateFocusRequester
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                // Log.e survives release minify (Log.i is stripped by optimize rules).
-                                android.util.Log.e(
-                                    "SlugYardManualResolve",
-                                    "CLICK id=${item.stream.id} src=${item.stream.sourceLabel} " +
-                                        "cache=${item.stream.cacheState} hash=${!item.stream.infoHash.isNullOrBlank()}",
-                                )
-                                Toast.makeText(context, "Resolving source…", Toast.LENGTH_SHORT).show()
-                                onStreamSelected(item.stream)
-                            },
-                        )
-                    }
+            itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
+                when (row) {
+                    is VersionRow.Heading -> Text(
+                        row.title,
+                        modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 4.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SlugYardPalette.OnCanvasMuted,
+                    )
+                    is VersionRow.Version -> VersionItem(
+                        stream = row.stream,
+                        focusRequester = firstFocusRequester.takeIf { index == firstVersionIndex },
+                        onClick = { onStreamSelected(row.stream) },
+                    )
                 }
             }
         }
     }
 }
 
+/** clickable owns focus: no stacked focusable() or key handlers that can swallow DPAD_CENTER. */
 @Composable
-private fun StreamStatusCard(message: String, color: Color) {
-    Text(
-        message,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(SlugYardTvMetrics.ButtonCornerRadius))
-            .background(SlugYardPalette.Surface)
-            .padding(16.dp),
-        style = MaterialTheme.typography.bodyMedium,
-        color = color,
-    )
-}
-
-/**
- * Match CloudManager file rows exactly: clickable owns focus, no stacked focusable(),
- * no custom Key handlers that can swallow DPAD_CENTER.
- */
-@Composable
-private fun StreamCandidateRow(
+internal fun VersionItem(
     stream: StreamCandidate,
     onClick: () -> Unit,
     focusRequester: FocusRequester? = null,
+    modifier: Modifier = Modifier,
+    /** Width of the quality column; narrower in the player's side sheet. */
+    qualityWidth: Dp = 170.dp,
 ) {
     val interaction = remember(stream.id) { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(SlugYardTvMetrics.ButtonCornerRadius)
+    val muted = if (focused) SlugYardPalette.OnFocusMuted else SlugYardPalette.OnCanvasMuted
+    val quality = StreamPresentation.qualityLabel(stream) ?: "Unknown quality"
+    val facts = listOfNotNull(
+        StreamPresentation.audioLayoutHint(stream),
+        StreamPresentation.languageHint(stream),
+        stream.videoSizeBytes?.takeIf { it > 0L }?.let(StreamPresentation::formatFileSize),
+        stream.seeders?.takeIf { it > 0 }?.let { "$it seeds" },
+        stream.sourceLabel.takeIf { it.isNotBlank() },
+    ).joinToString(", ")
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
-            .clip(shape)
-            .background(if (focused) Color.White.copy(alpha = 0.10f) else SlugYardPalette.Surface)
-            .then(
-                if (focused) {
-                    Modifier.border(SlugYardTvMetrics.FocusRingWidth, SlugYardPalette.FocusRing, shape)
-                } else {
-                    Modifier
-                },
-            )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = onClick,
-            )
+            .clip(RoundedCornerShape(SlugYardTvMetrics.SettingsRowRadius))
+            .background(if (focused) SlugYardPalette.FocusRing else Color.Transparent)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .semantics {
-                contentDescription = buildString {
-                    append(stream.title)
-                    StreamPresentation.detailLine(stream).takeIf { it.isNotBlank() }?.let {
-                        append(". ").append(it)
-                    }
-                    append(". ").append(StreamPresentation.cacheLabel(stream.cacheState) ?: "Source")
-                }
+                contentDescription = "$quality. $facts. ${stream.title}"
                 role = Role.Button
             }
-            .padding(horizontal = 18.dp, vertical = 16.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            quality,
+            modifier = Modifier.width(qualityWidth),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = if (focused) SlugYardPalette.OnFocus else SlugYardPalette.OnCanvas,
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(facts, style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 stream.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.labelMedium,
+                color = muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            val detail = StreamPresentation.detailLine(stream)
-            if (detail.isNotBlank()) {
-                Text(detail, style = MaterialTheme.typography.labelMedium, color = SlugYardPalette.OnCanvasMuted)
-            }
-            if (stream.badges.isNotEmpty() || stream.videoSizeBytes != null) {
+            if (stream.badges.isNotEmpty()) {
                 StreamBadgeChips(
                     badges = stream.badges,
                     fileSizeBytes = stream.videoSizeBytes,
-                    showFileSizeBadge = stream.videoSizeBytes != null,
+                    showFileSizeBadge = false,
                     focused = focused,
                 )
             }
         }
-        Spacer(Modifier.width(18.dp))
-        CacheBadge(stream.cacheState)
-    }
-}
-
-@Composable
-private fun CacheBadge(state: StreamCacheState) {
-    val (label, color) = when (state) {
-        StreamCacheState.CACHED -> "Instant" to SlugYardPalette.Accent
-        StreamCacheState.NOT_CACHED -> "Download" to SlugYardPalette.OnCanvasMuted
-        StreamCacheState.CHECKING -> "Checking" to SlugYardPalette.OnCanvasMuted
-        StreamCacheState.UNKNOWN -> "Unknown" to SlugYardPalette.OnCanvasMuted
-        StreamCacheState.NOT_APPLICABLE -> "" to Color.Transparent
-    }
-    if (label.isNotEmpty()) {
+        Spacer(Modifier.width(16.dp))
         Text(
-            label,
-            modifier = Modifier
-                .clip(RoundedCornerShape(4.dp))
-                .background(color.copy(alpha = 0.18f))
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.labelMedium,
-            color = color,
-            fontWeight = FontWeight.SemiBold,
+            when (stream.cacheState) {
+                StreamCacheState.CACHED, StreamCacheState.NOT_APPLICABLE -> "Ready"
+                StreamCacheState.NOT_CACHED -> "Downloads first"
+                StreamCacheState.CHECKING -> "Checking"
+                StreamCacheState.UNKNOWN -> "Not sure"
+            },
+            style = MaterialTheme.typography.labelLarge,
+            color = muted,
         )
     }
 }

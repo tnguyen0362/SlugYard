@@ -3,7 +3,7 @@ package com.sluggyard.tv.core.sync.adapter
 import com.sluggyard.tv.core.sync.model.SyncDomain
 import com.sluggyard.tv.core.sync.model.SyncMutationEnvelope
 import com.sluggyard.tv.core.sync.model.SyncOperation
-import com.sluggyard.tv.core.sync.model.ProviderCredentialCiphertextCodec
+import com.sluggyard.tv.core.sync.auth.CredentialVault
 import com.sluggyard.tv.core.sync.model.ProviderCredentialRecord
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -78,22 +78,25 @@ class ProfileSettingsSyncAdapter : KeyedSyncDomainAdapter(SyncDomain.PROFILE_SET
 class HomeCatalogSettingsSyncAdapter : KeyedSyncDomainAdapter(SyncDomain.HOME_CATALOG_SETTINGS, "profile_id")
 
 class ProviderCredentialSyncAdapter : KeyedSyncDomainAdapter(SyncDomain.PROVIDER_CREDENTIALS, "provider") {
+    /** Service keys belong to the account, not to one profile; the server refuses a profile here. */
     fun fromPlaintext(
-        profileId: Int?,
+        vaultKey: ByteArray,
         providerId: String,
         plaintext: String,
         changedAtEpochMs: Long,
     ): ProviderCredentialRecord = ProviderCredentialRecord(
-        profileId = profileId,
+        profileId = null,
         providerId = providerId,
-        ciphertext = ProviderCredentialCiphertextCodec.encrypt(providerId, plaintext),
-        schemaVersion = 1,
+        ciphertext = CredentialVault.encrypt(vaultKey, providerId, plaintext),
+        schemaVersion = VAULT_CIPHERTEXT_VERSION,
         changedAtEpochMs = changedAtEpochMs,
     )
 
-    fun toPlaintext(record: ProviderCredentialRecord): String {
-        require(record.schemaVersion == 1) { "Unsupported provider credential ciphertext version" }
-        return ProviderCredentialCiphertextCodec.decrypt(record.providerId, record.ciphertext)
+    fun toPlaintext(vaultKey: ByteArray, record: ProviderCredentialRecord): String? =
+        CredentialVault.decrypt(vaultKey, record.providerId, record.ciphertext)
+
+    private companion object {
+        const val VAULT_CIPHERTEXT_VERSION = 2
     }
 }
 

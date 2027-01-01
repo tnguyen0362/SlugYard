@@ -41,6 +41,7 @@ import dagger.hilt.components.SingletonComponent
 import okhttp3.OkHttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 import javax.inject.Named
 import javax.inject.Singleton
@@ -115,10 +116,12 @@ object SyncModule {
         @Named("app") dataStore: DataStore<Preferences>,
         mutationRecorder: SyncMutationRecorder,
         debridSettings: DebridSettingsDataStore,
+        profiles: ProfileStore,
     ): ProviderCredentialSyncBridge = DataStoreProviderCredentialSyncBridge(
         dataStore = dataStore,
         mutationRecorder = mutationRecorder,
         debridSettings = debridSettings,
+        activeProfileId = { profiles.state.first().activeProfile.id },
     )
 
     @Provides

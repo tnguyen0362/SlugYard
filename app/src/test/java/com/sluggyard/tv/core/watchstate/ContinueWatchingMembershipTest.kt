@@ -25,9 +25,9 @@ class ContinueWatchingMembershipTest {
     }
 
     @Test
-    fun `ninety seven percent still resumes while ninety eight is gone`() {
+    fun `mid episode resumes while a finished one is gone`() {
         val under = ContinueWatchingMembership.build(
-            resumeInputs = listOf(resume("tt1", fraction = 0.97)),
+            resumeInputs = listOf(resume("tt1", fraction = 0.85)),
             seeds = emptyList(),
             episodeOrder = emptyMap(),
             dismissedShowIds = emptySet(),
@@ -105,6 +105,20 @@ class ContinueWatchingMembershipTest {
         )
         assertEquals(1, rows.size)
         assertTrue(rows.single() is CwRailRow.Resume)
+    }
+
+    @Test
+    fun `old half watched episode yields to a later episode finished since`() {
+        fun build(finished: CwNextUpSeed) = ContinueWatchingMembership.build(
+            resumeInputs = listOf(resume("tt1", season = 1, episode = 3, fraction = 0.2, activity = 1_000L)),
+            seeds = listOf(finished),
+            episodeOrder = mapOf("tt1" to order("1:1", "1:2", "1:3", "1:4", "1:5", "1:6")),
+            dismissedShowIds = emptySet(),
+        ).single()
+
+        assertEquals(6, (build(seed(1, 5, activity = 2_000L)) as CwRailRow.NextUp).episode)
+        // Marking an earlier episode watched afterwards must not lose the resume point.
+        assertTrue(build(seed(1, 1, activity = 2_000L)) is CwRailRow.Resume)
     }
 
     @Test

@@ -165,6 +165,7 @@ class DetailsDataSource(
                                 displayNumber = displayNumber,
                                 title = episode.title.unescapeHtmlEntities(),
                                 releaseLabel = formatEpisodeReleaseLabel(episode.released) ?: episode.released,
+                                released = episode.released,
                                 thumbnailUrl = episode.thumbnailUrl,
                                 watched = watched,
                                 description = episode.description?.unescapeHtmlEntities()?.takeIf(String::isNotBlank),

@@ -7,6 +7,7 @@ import com.sluggyard.tv.core.addonprotocol.StremioAddonGateway
 import com.sluggyard.tv.core.addonprotocol.StremioResponseDecoder
 import com.sluggyard.tv.ui.app.home.HomePoster
 import com.sluggyard.tv.ui.app.posterDedupeKey
+import com.sluggyard.tv.ui.app.streams.ReleasedTitleFilter
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -23,11 +24,14 @@ import kotlinx.coroutines.coroutineScope
 class SearchDataSource(
     private val registrySnapshot: suspend () -> AddonRegistryState,
     private val gateway: StremioAddonGateway,
+    /** Null when the viewer chose to see unreleased titles. */
+    private val releasedTitles: suspend () -> ReleasedTitleFilter? = { null },
 ) {
     suspend fun search(query: String): List<HomePoster> {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return emptyList()
 
+        val releaseFilter = releasedTitles()
         return coroutineScope {
             registrySnapshot().enabledAddons.flatMap { addon ->
                 AddonManifestPolicy.searchEligibleCatalogs(addon.manifest).map { catalog ->
@@ -42,6 +46,14 @@ class SearchDataSource(
                                 )
                             ) {
                                 is AddonTransportResult.Success -> StremioResponseDecoder.catalogItems(result.value)
+                                    .let { items ->
+                                        releaseFilter?.keepReleased(
+                                            items = items,
+                                            id = { it.id },
+                                            type = { it.type },
+                                            releaseInfo = { it.releaseInfo },
+                                        ) ?: items
+                                    }
                                     .map { item ->
                                         HomePoster(
                                             id = item.id,

@@ -329,7 +329,7 @@ internal fun PlayerRuntimeController.initializePlayer(
     playerInitializationJob?.cancel()
     playerInitializationJob = scope.launch {
         try {
-            initializePlayerInternal(url, headers, overrideInternalPlayerEngine, allowEngineFailover, startPaused)
+            initializePlayerInternal(url, headers, overrideInternalPlayerEngine, allowEngineFailover, startPaused || isInBackground)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
@@ -367,6 +367,9 @@ private suspend fun PlayerRuntimeController.initializePlayerInternal(
     if (startPaused) {
         userPausedManually = true
         shouldEnforceAutoplayOnFirstReady = false
+    } else {
+        // Playback is starting, so an earlier pause no longer says how old this player is.
+        clearPlaybackStopped()
     }
 
     val applyPcmFallbackOnStartup = pendingAudioPcmFallbackRebuild
@@ -617,6 +620,7 @@ private fun PlayerRuntimeController.resolveDv7Context(
     rebufferCount = 0
     rebufferTotalMs = 0L
     rebufferStartedAtMs = 0L
+    resetStarvationTracking()
 
     // Resolve effective DV7 mode — AUTO consults the display-capability policy.
     val (autoResult, baseMode) = when (playerSettings.dv7HandlingMode) {
@@ -843,10 +847,34 @@ private fun PlayerRuntimeController.buildLoadControl(
                 "(1.5s back buffer, no VOD cache) host=${url.safeHost()}"
         )
         DefaultLoadControl.Builder()
+            // Stock max is 50s and resume-after-rebuffer is 5s. The 5s resume trap is
+            // what locks marginal-throughput streams into endless stall churn: playback
+            // resumes on a nearly empty buffer, drains it in seconds, stalls again, and
+            // the cushion never rebuilds. Wait for a real cushion (12s) before resuming
+            // and let the forward buffer grow up to 2 minutes when bandwidth allows.
+            // Byte caps still bound memory, so the deeper time window only materializes
+            // where it is affordable.
+            .setBufferDurationsMs(
+                DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+                120_000,
+                DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                12_000
+            )
             .setBackBuffer(effectiveBackBufferDurationMs, true)
+            // The buffer lives on the app heap. Media3 always takes 138 MB, which on a 256 MB
+            // heap leaves the app collecting garbage (stutter) or out of memory.
+            .setTargetBufferBytes(
+                (Runtime.getRuntime().maxMemory() / 4)
+                    .coerceIn(MIN_STOCK_BUFFER_BYTES, MAX_STOCK_BUFFER_BYTES)
+                    .toInt()
+            )
             .build()
     }
 }
+
+private const val MIN_STOCK_BUFFER_BYTES = 48L * 1024 * 1024
+/** What Media3 itself targets for one video, one audio and one text track. */
+private const val MAX_STOCK_BUFFER_BYTES = 2_202L * C.DEFAULT_BUFFER_SEGMENT_SIZE
 
 @androidx.annotation.OptIn(UnstableApi::class)
 private fun PlayerRuntimeController.buildBitrateAwareLoadControl(
@@ -1535,6 +1563,7 @@ private fun PlayerRuntimeController.attachPlayerListener(
             _uiState.update { it.copy(isPlaying = isPlaying) }
             if (isPlaying) {
                 userPausedManually = false
+                clearPlaybackStopped()
                 cancelPauseOverlay()
                 startProgressUpdates()
                 startWatchProgressSaving()
@@ -1621,6 +1650,10 @@ private fun PlayerRuntimeController.attachPlayerListener(
             if (handleMediaPeriodHolderCrash(error, crashPosition)) return
             if (handleDecoderResourcesReclaimed(error, crashPosition)) return
             if (handle416ResponseCode(error)) return
+            // Debrid link expiry (401/403/404/410 mid-stream): silently re-resolve a fresh
+            // signed URL and resume in place before any engine failover or retry of the
+            // dead link — both would fail against the same expired URL.
+            if (handleStreamLinkRelink(error, crashPosition, detailedError)) return
 
             // ── Main Engine Failover ──
             if (maybeAutoSwitchInternalPlayerOnStartupError(
@@ -1815,8 +1848,10 @@ private fun PlayerRuntimeController.handleBackgroundDecoderCrash(error: Playback
     // reclaimed the hardware decoder), don't run the retry chain. Each retry
     // just re-acquires a decoder the foreground app immediately reclaims again,
     // burning the retry budget. Save the position, free the decoder, and
-    // rebuild paused on resume instead.
-    if (!isInBackground || !isRetryablePlaybackError(error)) return false
+    // rebuild paused on resume instead. Every error is deferred: links expire, audio outputs
+    // vanish and Wi-Fi drops with the TV off too, and none of that can be repaired from here.
+    if (!isInBackground) return false
+    Log.w(PlayerRuntimeController.TAG, "Deferring ${error.errorCodeName} until the viewer is back")
     backgroundCrashSavedPositionMs = currentPosition.takeIf { it > 0L } ?: 0L
     pendingBackgroundCrashRecovery = true
     _uiState.update { it.copy(isPlaying = false, isBuffering = true, showLoadingOverlay = true) }
@@ -2501,6 +2536,7 @@ internal fun PlayerRuntimeController.resetLoadingOverlayForNewStream() {
     val preparingMessage = context.getString(R.string.player_loading_preparing)
     resetLoadingDiagnostics(phase = "preparing", message = preparingMessage, progress = null)
     hasRenderedFirstFrame = false
+    lastMpvTimePosMs = 0L
     hasMarkedCurrentEpisodeCompleted = false
     shouldEnforceAutoplayOnFirstReady = true
     userPausedManually = false

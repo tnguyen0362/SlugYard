@@ -182,6 +182,18 @@ interface TmdbApi {
         @Query("with_watch_monetization_types") withWatchMonetizationTypes: String? = null
     ): Response<TmdbDiscoverResponse>
 
+    /** Movies whose [releaseTypes] release in [region] is already out (4 digital, 5 physical, 6 TV). */
+    @GET("discover/movie")
+    suspend fun discoverReleasedMovies(
+        @Query("api_key") apiKey: String,
+        @Query("language") language: String?,
+        @Query("sort_by") sortBy: String,
+        @Query("with_genres") withGenres: String,
+        @Query("region") region: String,
+        @Query("with_release_type") releaseTypes: String,
+        @Query("release_date.lte") releasedBy: String,
+    ): Response<TmdbDiscoverResponse>
+
     @GET("discover/tv")
     suspend fun discoverTv(
         @Query("api_key") apiKey: String,
@@ -334,6 +346,7 @@ data class TmdbFindResult(
     @Json(name = "name") val name: String? = null,
     @Json(name = "media_type") val mediaType: String? = null,
     @Json(name = "original_language") val originalLanguage: String? = null,
+    @Json(name = "release_date") val releaseDate: String? = null,
 )
 
 @JsonClass(generateAdapter = true)

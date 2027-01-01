@@ -11,7 +11,7 @@ import com.sluggyard.tv.BuildConfig
  *
  * **PlayFlix** is the product-facing name for the **entire stream-scraper pack**:
  * Torrentio, MediaFusion, Meteor, AIOStreams, and any other allowlisted scrapers.
- * Users never see those upstream names in Settings — only "PlayFlix".
+ * Users never see those upstream names in Settings — only "SlugYard sources".
  */
 object SlugYardCommunitySourcePolicy {
     /** Present only when AIOSTREAMS_BASE_URL is set; keyless stub is never used for streams. */
@@ -32,12 +32,12 @@ object SlugYardCommunitySourcePolicy {
      */
     const val PLAYFLIX_PACK_ID = "playflix://scraper-pack"
 
-    const val PLAYFLIX_DISPLAY_NAME = "PlayFlix"
+    const val PLAYFLIX_DISPLAY_NAME = "SlugYard sources"
 
     const val PLAYFLIX_DISPLAY_VERSION = "1.0"
 
     const val PLAYFLIX_DISPLAY_DESCRIPTION =
-        "PlayFlix stream scrapers — Torrentio, MediaFusion, Meteor, and related sources"
+        "The built-in movie and show sources"
 
     val bootstrapManifestUrls: List<String> = buildList {
         add("https://v3-cinemeta.strem.io/manifest.json")

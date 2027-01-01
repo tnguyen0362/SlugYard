@@ -36,6 +36,7 @@ import com.sluggyard.tv.core.logging.ExperimentalDiagnostics
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.sluggyard.tv.ui.design.SlugYardPalette
+import com.sluggyard.tv.ui.design.glassPanel
 import com.sluggyard.tv.ui.design.SlugYardTvMetrics
 import com.sluggyard.tv.ui.app.ButtonStyle
 import com.sluggyard.tv.ui.app.TvButton
@@ -83,9 +84,7 @@ fun SettingsValuePicker(
                 modifier = Modifier
                     .width(560.dp)
                     .heightIn(max = 720.dp)
-                    .clip(RoundedCornerShape(SlugYardTvMetrics.SheetCornerRadius))
-                    .background(SlugYardPalette.Surface)
-                    .border(1.dp, SlugYardPalette.Divider, RoundedCornerShape(SlugYardTvMetrics.SheetCornerRadius))
+                    .glassPanel(RoundedCornerShape(SlugYardTvMetrics.SheetCornerRadius))
                     .padding(28.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
@@ -134,15 +133,8 @@ private fun ValuePickerRow(value: String, selected: Boolean, modifier: Modifier 
             .background(
                 when {
                     focused -> Color.White
-                    selected -> SlugYardPalette.SurfaceElevated
-                    else -> SlugYardPalette.Canvas
-                },
-            )
-            .then(
-                if (focused) {
-                    Modifier.border(SlugYardTvMetrics.FocusRingWidth, SlugYardPalette.FocusRing, shape)
-                } else {
-                    Modifier
+                    selected -> SlugYardPalette.Control
+                    else -> Color.Transparent
                 },
             )
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)

@@ -64,6 +64,7 @@ class MpvPlayerSurfaceView @JvmOverloads constructor(
         }
     }
 
+    private var mpvLogObserverAttached = false
     private var hardwareDecodeMode: MpvHardwareDecodeMode = MpvHardwareDecodeMode.AUTO_SAFE
     private var currentAspectMode: AspectMode = AspectMode.ORIGINAL
     private var pendingAspectRetryCount = 0
@@ -75,12 +76,23 @@ class MpvPlayerSurfaceView @JvmOverloads constructor(
         if (initialized) return
         Utils.copyAssets(context)
         cachePausePropertySupported = null
+        // mpv-android-lib 0.2.2 builds the native player in the MPV constructor, on
+        // first use of `mpv`. close() destroys that handle and does not build another,
+        // so a second playback on this same view has to recreate it before options run.
+        // The first call is already initialized by that constructor.
+        if (!mpv.isInitialized) {
+            mpv.nativeCreate(context)
+            mpv.nativeInit()
+            mpv.initSession()
+            holder.addCallback(this)
+        }
         initialize(configDir = context.filesDir.path, cacheDir = context.cacheDir.path)
         attachMpvLogObserver()
         initialized = true
     }
 
     private fun attachMpvLogObserver() {
+        if (mpvLogObserverAttached) return
         runCatching {
             mpv.addLogObserver(object : MPV.LogObserver {
                 override fun logMessage(prefix: String, level: Int, text: String) {
@@ -89,6 +101,7 @@ class MpvPlayerSurfaceView @JvmOverloads constructor(
                     Log.w(MPV_DIAG_TAG, "[$prefix] $text")
                 }
             })
+            mpvLogObserverAttached = true
         }.onFailure { Log.w(TAG, "Failed to attach mpv log observer: ${it.message}") }
     }
 
@@ -229,10 +242,22 @@ class MpvPlayerSurfaceView @JvmOverloads constructor(
         mpv.command("seek", seconds.toString(), mode)
     }
 
-    fun currentPositionMs(): Long {
-        if (!initialized) return 0L
-        val seconds = mpv.getPropertyDouble("time-pos") ?: 0.0
+    /**
+     * `time-pos` is unavailable once keep-open pauses at EOF. Callers that treat
+     * a missing value as 0 rewind the timeline and miss the end-of-episode prompt.
+     */
+    fun timePosMsOrNull(): Long? {
+        if (!initialized) return null
+        val seconds = mpv.getPropertyDouble("time-pos") ?: return null
         return (seconds * 1000.0).roundToLong().coerceAtLeast(0L)
+    }
+
+    fun currentPositionMs(): Long = timePosMsOrNull() ?: 0L
+
+    /** Set by libmpv when playback reaches EOF, including with `keep-open=yes`. */
+    fun eofReachedNow(): Boolean {
+        if (!initialized) return false
+        return mpv.getPropertyBoolean("eof-reached") == true
     }
 
     fun durationMs(): Long {
@@ -424,14 +449,19 @@ class MpvPlayerSurfaceView @JvmOverloads constructor(
         if (!initialized) return false
         if (url.isBlank()) return false
         return runCatching {
-            // "cached" avoids duplicate re-loads for the same external subtitle.
+            // "cached" selects the track and reuses an identical filename instead of
+            // stacking a second copy. mpv 0.2 returns a negative code instead of throwing.
             val safeTitle = title?.takeIf { it.isNotBlank() }
             val safeLanguage = language?.takeIf { it.isNotBlank() }
-            when {
+            val added = when {
                 safeTitle != null && safeLanguage != null ->
                     mpv.command("sub-add", url, "cached", safeTitle, safeLanguage)
                 safeTitle != null -> mpv.command("sub-add", url, "cached", safeTitle)
                 else -> mpv.command("sub-add", url, "cached")
+            }
+            if (added < 0) {
+                Log.w(TAG, "sub-add failed code=$added")
+                return@runCatching false
             }
             mpv.setPropertyBoolean("sub-visibility", true)
             true
@@ -723,11 +753,16 @@ class MpvPlayerSurfaceView @JvmOverloads constructor(
         // Input.
         mpv.setOptionString("input-default-bindings", "yes")
 
-        // Demuxer — use a modest, bounded startup cache. The old 256 MB forward
-        // + 128 MB back cache made low-memory TV boxes wait too long before first
-        // frame and increased MediaCodec resource pressure.
-        val runtime = Runtime.getRuntime()
-        val availableMemory = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+        // Demuxer — size the cache from PHYSICAL RAM, not Java heap headroom.
+        // mpv's demuxer cache is native memory that never touches the Java heap,
+        // but this previously tiered on Runtime.maxMemory() minus heap use — an
+        // Android app heap cap (~256-512MB on TV boxes regardless of physical RAM).
+        // In practice heap headroom mid-playback is ~100-150MB, so even a 4GB
+        // device fell into the smallest 40MB tier: at 40-80Mbps that is 4-8s of
+        // cache, which any CDN jitter empties instantly → paused-for-cache.
+        val physicalRamBytes = ExoPlayerPerformanceHelper.getDevicePhysicalRamBytes(context)
+        val gib = 1024.0 * 1024.0 * 1024.0
+        val physicalRamGb = physicalRamBytes.toDouble() / gib
 
         // mpv stops prefetching at the SMALLER of the seconds clock
         // (cache-secs / demuxer-readahead-secs) and the byte budget
@@ -740,12 +775,19 @@ class MpvPlayerSurfaceView @JvmOverloads constructor(
         // First frame needs only the first few MB, so this does not delay start,
         // and the FF-10s transport step lands well inside the window.
         val (forwardBufferBytes, backBufferBytes, readAheadSecs) = when {
-            availableMemory > 512 * 1024 * 1024 -> Triple(96L, 24L, 60)
-            availableMemory > 256 * 1024 * 1024 -> Triple(64L, 16L, 45)
-            else -> Triple(40L, 8L, 30)
+            physicalRamGb >= 2.5 -> Triple(192L, 48L, 120)
+            physicalRamGb >= 1.5 -> Triple(128L, 32L, 90)
+            else -> Triple(64L, 16L, 60)
         }.let { (forwardMb, backMb, seconds) ->
             Triple(forwardMb * 1024L * 1024L, backMb * 1024L * 1024L, seconds)
         }
+        Log.i(
+            "SlugYardMpv",
+            "cache tier: ramGb=%.2f forward=%dMB back=%dMB readahead=%ds".format(
+                physicalRamGb, forwardBufferBytes / (1024L * 1024L),
+                backBufferBytes / (1024L * 1024L), readAheadSecs
+            )
+        )
 
         mpv.setOptionString("cache", "yes")
         mpv.setOptionString("cache-secs", "$readAheadSecs")

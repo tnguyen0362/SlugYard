@@ -49,7 +49,7 @@ data class PlaybackCheckpoint(
     val isResumable: Boolean
         get() = remoteProgressFraction?.let {
             it >= com.sluggyard.tv.core.watchstate.STARTED_PROGRESS_FRACTION &&
-                it < com.sluggyard.tv.core.watchstate.COMPLETED_PROGRESS_FRACTION
+                !WatchStatePolicy.isCompleted(it, durationMs)
         }
             ?: WatchStatePolicy.isStartedButIncomplete(positionMs, durationMs)
 }
@@ -148,9 +148,9 @@ class PlaybackProgressStore(
             val checkpointKey = progressKey(checkpoint.contentId, checkpoint.season, checkpoint.episode)
             when {
                 checkpoint.isResumable -> existing[checkpointKey] = checkpoint
-                // Completing (≥98%) clears resume for that episode and records a next-up seed.
+                // Completing (see WatchStatePolicy) clears resume for that episode and records a next-up seed.
                 // Sub-threshold exits must NOT wipe a longer resume.
-                WatchStatePolicy.isCompleted(checkpoint.progressFraction) -> {
+                WatchStatePolicy.isCompleted(checkpoint.progressFraction, checkpoint.durationMs) -> {
                     existing.remove(checkpointKey)
                     rememberSeriesCompletionSeed(preferences, profileId, checkpoint)
                 }
@@ -168,7 +168,7 @@ class PlaybackProgressStore(
         when {
             checkpoint.isResumable ->
                 syncBridge?.record(checkpoint.toCloudProgress(numericProfileId))
-            WatchStatePolicy.isCompleted(checkpoint.progressFraction) ->
+            WatchStatePolicy.isCompleted(checkpoint.progressFraction, checkpoint.durationMs) ->
                 syncBridge?.remove(
                     profileId = numericProfileId,
                     progressKey = progressKey(checkpoint.contentId, checkpoint.season, checkpoint.episode),

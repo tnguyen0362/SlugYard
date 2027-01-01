@@ -150,7 +150,11 @@ internal fun String.debridEpisodeMatchScore(season: Int?, episode: Int?): Int {
             episode.toString().padStart(3, '0'),
             episodeTwo,
         ).distinct()
-        if (absoluteTokens.any { normalized.containsToken(it) }) return 80
+        if (absoluteTokens.any { normalized.containsToken(it) }) {
+            // "Show - 02 - 04 Days Left" is episode 2: the first number is the episode.
+            val firstNumber = Regex("(?:^|\\s)(\\d{2,3})(?=\\s|$)").find(normalized)?.groupValues?.get(1)
+            return if (firstNumber in absoluteTokens) 80 else 70
+        }
     }
     return -1
 }

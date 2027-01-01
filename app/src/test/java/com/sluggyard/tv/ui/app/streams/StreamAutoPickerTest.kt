@@ -1000,12 +1000,10 @@ class StreamAutoPickerTest {
         )
         val webRank = StreamScoringEngine.rank(web, context)
 
-        // Movies are not size-penalized for being large — 102GB remux keeps full sizeFit.
-        assertEquals(100, remuxRank.sizeFit)
-        assertEquals(100, hugeRank.sizeFit)
+        // A normal remux is fine; a file too heavy to stream smoothly is not.
+        assertTrue(remuxRank.sizeFit > 80)
+        assertTrue(hugeRank.sizeFit < remuxRank.sizeFit)
         assertTrue(remuxRank.quality > webRank.quality)
-        // Ranking still prefers remux on quality; sizeFit is not crushed. Auto-pick with
-        // default 15GB link filters would hide the 42GB remux — pass Unlimited for this assert.
         assertEquals(
             remux,
             selectAutoPlayCandidate(

@@ -1,39 +1,45 @@
 package com.sluggyard.tv.ui.app.search
 
+import android.app.Activity
+import android.content.Intent
 import android.os.SystemClock
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.foundation.border
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -42,31 +48,34 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.sluggyard.tv.ui.design.SlugYardPalette
-import com.sluggyard.tv.ui.design.SlugYardTvMetrics
-import com.sluggyard.tv.ui.app.ButtonStyle
+import com.sluggyard.tv.core.logging.ExperimentalDiagnostics
 import com.sluggyard.tv.ui.app.TvButton
 import com.sluggyard.tv.ui.app.home.HomePoster
 import com.sluggyard.tv.ui.app.home.PosterCard
 import com.sluggyard.tv.ui.app.requestFocusReliably
-import com.sluggyard.tv.ui.app.isMovieType
-import com.sluggyard.tv.ui.app.isSeriesType
-import com.sluggyard.tv.core.logging.ExperimentalDiagnostics
+import com.sluggyard.tv.ui.design.SlugYardPalette
+import com.sluggyard.tv.ui.design.SlugYardTvMetrics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /** How long to let typing settle before firing a query, so every keystroke does not fan out a
  * request across every enabled addon search catalog. */
 private const val SEARCH_DEBOUNCE_MS = 450L
-
-// Match Home poster dimensions (176x264dp) so search results read at the same scale on TV.
-private val SearchPosterWidth = 176.dp
-private val SearchPosterHeight = 264.dp
+private const val KeyColumns = 6
+private const val ResultColumns = 4
+private val KeyGap = 4.dp
+private val KeyWidth = 38.dp
+private val KeyRows = ("abcdefghijklmnopqrstuvwxyz0123456789").chunked(KeyColumns)
 
 sealed interface SearchResultState {
     data object Idle : SearchResultState
@@ -75,35 +84,69 @@ sealed interface SearchResultState {
     data class Error(val message: String) : SearchResultState
 }
 
+/** What was typed and found. Outlives the screen so Back from a title returns to the results. */
+class SearchSession {
+    var query by mutableStateOf("")
+    var resultState: SearchResultState by mutableStateOf(SearchResultState.Idle)
+    internal var lastKey by mutableStateOf("a")
+    internal var loadedQuery: String? = null
+    internal var resultIndex = 0
+    internal var returnToResults = false
+}
+
+/**
+ * Keyboard on the left, live results on the right. The keyboard is part of the screen because a
+ * system keyboard would cover the results and take over the D-pad. A connected keyboard and the
+ * remote's microphone type into the same query.
+ */
 @Composable
 fun SearchScreen(
+    session: SearchSession,
     search: suspend (String) -> List<HomePoster>,
     onPosterSelected: (HomePoster) -> Unit,
-    contentFocusRequester: FocusRequester? = null,
-    headerFocusRequester: FocusRequester? = null,
-    onBack: () -> Unit,
+    contentFocusRequester: FocusRequester,
+    onExitLeft: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var query by remember { mutableStateOf("") }
-    var resultState: SearchResultState by remember { mutableStateOf(SearchResultState.Idle) }
+    var query by session::query
+    var resultState by session::resultState
     var retryNonce by remember { mutableStateOf(0) }
-    val fieldFocusRequester = remember { FocusRequester() }
-    val firstResultFocusRequester = remember { FocusRequester() }
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-    val focusScope = rememberCoroutineScope()
-    val initialFocusRequester = contentFocusRequester ?: fieldFocusRequester
+    var lastKey by session::lastKey
+    var resultsFocused by remember { mutableStateOf(false) }
+    val resultsFocusRequester = remember { FocusRequester() }
+    val context = LocalContext.current
 
-    LaunchedEffect(initialFocusRequester) {
-        initialFocusRequester.requestFocusReliably(retries = 8)
+    val voiceIntent = remember {
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, "Say a movie or show")
+    }
+    val voiceAvailable = remember { voiceIntent.resolveActivity(context.packageManager) != null }
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+                ?.let { query = it.lowercase() }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val returning = session.returnToResults
+        session.returnToResults = false
+        if (returning && resultsFocusRequester.requestFocusReliably(retries = 10)) return@LaunchedEffect
+        contentFocusRequester.requestFocusReliably(retries = 8)
     }
 
     LaunchedEffect(query, retryNonce) {
         val trimmed = query.trim()
         if (trimmed.isBlank()) {
             resultState = SearchResultState.Idle
+            session.loadedQuery = null
             return@LaunchedEffect
         }
+        if (trimmed == session.loadedQuery && resultState is SearchResultState.Loaded) return@LaunchedEffect
+        // The results are about to be replaced; the cursor cannot stay on them.
+        if (resultsFocused) contentFocusRequester.requestFocusReliably()
+        session.resultIndex = 0
         resultState = SearchResultState.Loading
         delay(SEARCH_DEBOUNCE_MS)
         val startedAt = SystemClock.elapsedRealtime()
@@ -119,6 +162,7 @@ fun SearchScreen(
         try {
             val posters = search(trimmed)
             resultState = SearchResultState.Loaded(posters)
+            session.loadedQuery = trimmed
             ExperimentalDiagnostics.event(
                 "search",
                 "request_completed",
@@ -144,138 +188,146 @@ fun SearchScreen(
         }
     }
 
-    var fieldFocused by remember { mutableStateOf(false) }
-    val fieldShape = RoundedCornerShape(SlugYardTvMetrics.ButtonCornerRadius)
-    Column(
+    val loadedPosters = (resultState as? SearchResultState.Loaded)?.posters.orEmpty()
+    val hasRightTarget = loadedPosters.isNotEmpty() || resultState is SearchResultState.Error
+
+    fun press(key: String) {
+        query = when (key) {
+            "Space" -> if (query.isBlank()) query else "$query "
+            "Delete" -> query.dropLast(1)
+            "Clear" -> ""
+            else -> query + key
+        }
+        ExperimentalDiagnostics.event("search", "query_changed", mapOf("queryLength" to query.length))
+    }
+
+    Row(
         modifier = modifier
             .fillMaxSize()
             .background(SlugYardPalette.Canvas)
-            .padding(top = 8.dp, bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Text(
-            "Search",
-            modifier = Modifier.padding(horizontal = SlugYardTvMetrics.ScreenHorizontalInset),
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold,
-            color = SlugYardPalette.OnCanvas,
-        )
-        OutlinedTextField(
-            value = query,
-            onValueChange = {
-                query = it
-                ExperimentalDiagnostics.event("search", "query_changed", mapOf("queryLength" to it.length))
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = SlugYardTvMetrics.ScreenHorizontalInset)
-                .height(56.dp)
-                .border(
-                    width = if (fieldFocused) SlugYardTvMetrics.FocusRingWidth else 1.dp,
-                    color = if (fieldFocused) SlugYardPalette.FocusRing else SlugYardPalette.Divider,
-                    shape = fieldShape,
-                )
-                .focusRequester(initialFocusRequester)
-                .onFocusChanged { state ->
-                    fieldFocused = state.isFocused
-                    // Android TV should not keep a soft keyboard owning DPAD; hide as soon as
-                    // the field focuses so Down can reach Movies/TV results.
-                    if (state.isFocused) keyboardController?.hide()
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val typed = event.utf16CodePoint.takeIf { it in 32..0xFFFF }?.toChar()
+                when {
+                    event.key == Key.Backspace -> { press("Delete"); true }
+                    typed == ' ' -> { press("Space"); true }
+                    typed != null && typed.isLetterOrDigit() -> { press(typed.lowercase()); true }
+                    else -> false
                 }
-                .then(
-                    headerFocusRequester?.let { requester ->
-                        Modifier.focusProperties { up = requester }
-                    } ?: Modifier,
-                )
-                .onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (event.key) {
-                        Key.DirectionDown -> {
-                            val loaded = resultState as? SearchResultState.Loaded
-                            if (loaded == null || loaded.posters.isEmpty()) {
-                                false
-                            } else {
-                                // Soft keyboard on emulators/phones can swallow geometric Down;
-                                // hide it and hand focus to the first result poster explicitly.
-                                keyboardController?.hide()
-                                focusScope.launch {
-                                    firstResultFocusRequester.requestFocusReliably(retries = 8)
-                                }
-                                true
-                            }
-                        }
-                        Key.DirectionUp -> {
-                            if (headerFocusRequester != null) {
-                                headerFocusRequester.requestFocus()
-                            } else {
-                                focusManager.moveFocus(FocusDirection.Up)
-                            }
-                            true
-                        }
-                        Key.Back -> {
-                            onBack()
-                            true
-                        }
-                        else -> false
-                    }
-                },
-            singleLine = true,
-            textStyle = MaterialTheme.typography.titleMedium.copy(
-                fontWeight = FontWeight.Medium,
-                color = SlugYardPalette.OnCanvas,
-            ),
-            placeholder = {
+            }
+            .padding(start = SlugYardTvMetrics.RailContentStart, top = 36.dp),
+    ) {
+        Column(modifier = Modifier.width(KeyWidth * KeyColumns + KeyGap * (KeyColumns - 1))) {
+            Row(Modifier.height(40.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Search movies & TV",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = SlugYardPalette.OnCanvasMuted,
+                    query.ifEmpty { "Search" },
+                    style = MaterialTheme.typography.displaySmall,
+                    color = if (query.isEmpty()) SlugYardPalette.OnCanvasMuted else SlugYardPalette.OnCanvas,
+                    maxLines = 1,
+                    overflow = TextOverflow.StartEllipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
-            },
-            leadingIcon = {
-                Icon(Icons.Filled.Search, contentDescription = null, tint = SlugYardPalette.OnCanvasMuted)
-            },
-            shape = fieldShape,
-            colors = androidx.compose.material3.TextFieldDefaults.colors(
-                focusedContainerColor = SlugYardPalette.SurfaceElevated,
-                unfocusedContainerColor = SlugYardPalette.Surface,
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-                cursorColor = SlugYardPalette.Accent,
-                focusedTextColor = SlugYardPalette.OnCanvas,
-                unfocusedTextColor = SlugYardPalette.OnCanvas,
-                focusedLeadingIconColor = SlugYardPalette.OnCanvas,
-                unfocusedLeadingIconColor = SlugYardPalette.OnCanvasMuted,
-            ),
-        )
+                Box(
+                    Modifier.padding(start = 3.dp).width(2.dp).height(28.dp).background(SlugYardPalette.Accent),
+                )
+            }
+            Spacer(Modifier.height(18.dp))
 
-        Box(modifier = Modifier.fillMaxSize()) {
+            @Composable
+            fun SearchKey(label: String, width: Dp, firstInRow: Boolean, lastInRow: Boolean, onPress: () -> Unit = { press(label) }) {
+                val interaction = remember { MutableInteractionSource() }
+                val focused by interaction.collectIsFocusedAsState()
+                Box(
+                    modifier = Modifier
+                        .then(if (label == lastKey) Modifier.focusRequester(contentFocusRequester) else Modifier)
+                        .onFocusChanged { if (it.isFocused) lastKey = label }
+                        .onPreviewKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when {
+                                event.key == Key.DirectionLeft && firstInRow -> { onExitLeft(); true }
+                                event.key == Key.DirectionRight && lastInRow -> {
+                                    if (hasRightTarget) runCatching { resultsFocusRequester.requestFocus() }
+                                    true
+                                }
+                                else -> false
+                            }
+                        }
+                        .size(width, 38.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (focused) SlugYardPalette.FocusRing else Color.White.copy(alpha = 0.07f))
+                        .clickable(interactionSource = interaction, indication = null, onClick = onPress)
+                        .semantics { contentDescription = label; role = Role.Button },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        style = if (label.length == 1) {
+                            MaterialTheme.typography.titleMedium
+                        } else {
+                            MaterialTheme.typography.labelLarge
+                        },
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (focused) SlugYardPalette.OnFocus else SlugYardPalette.OnCanvas,
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(KeyGap)) {
+                KeyRows.forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(KeyGap)) {
+                        row.forEachIndexed { index, char ->
+                            SearchKey(char.toString(), KeyWidth, index == 0, index == row.lastIndex)
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(KeyGap)) {
+                    val wide = KeyWidth * 2 + KeyGap
+                    SearchKey("Space", wide, firstInRow = true, lastInRow = false)
+                    SearchKey("Delete", wide, firstInRow = false, lastInRow = false)
+                    SearchKey("Clear", wide, firstInRow = false, lastInRow = true)
+                }
+                if (voiceAvailable) {
+                    SearchKey(
+                        "Search by voice",
+                        KeyWidth * KeyColumns + KeyGap * (KeyColumns - 1),
+                        firstInRow = true,
+                        lastInRow = true,
+                        onPress = { runCatching { voiceLauncher.launch(voiceIntent) } },
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.width(36.dp))
+        Box(modifier = Modifier.fillMaxSize().onFocusChanged { resultsFocused = it.hasFocus }) {
             when (val state = resultState) {
-                is SearchResultState.Idle -> SearchHint()
-                is SearchResultState.Loading -> SearchLoading()
-                is SearchResultState.Error -> SearchError(state.message) {
-                    ExperimentalDiagnostics.event("search", "retry_clicked", mapOf("queryLength" to query.length))
-                    retryNonce++
+                SearchResultState.Idle -> SearchMessage("Results appear here as you type.")
+                SearchResultState.Loading -> CircularProgressIndicator(
+                    color = SlugYardPalette.OnCanvasMuted,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.padding(8.dp).size(32.dp),
+                )
+                is SearchResultState.Error -> Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SearchMessage(state.message)
+                    TvButton("Try again", { retryNonce++ }, focusRequester = resultsFocusRequester)
                 }
                 is SearchResultState.Loaded -> if (state.posters.isEmpty()) {
-                    SearchEmpty(query)
+                    SearchMessage("Nothing found for \"${query.trim()}\". Try fewer letters.")
                 } else {
-                    SearchResultsSections(
+                    SearchResultsGrid(
                         posters = state.posters,
+                        initialIndex = session.resultIndex,
+                        onIndexFocused = { session.resultIndex = it },
+                        entryFocusRequester = resultsFocusRequester,
+                        onExitLeft = { runCatching { contentFocusRequester.requestFocus() } },
                         onPosterSelected = { poster ->
                             ExperimentalDiagnostics.event(
                                 "search",
                                 "result_selected",
-                                mapOf(
-                                    "contentType" to poster.contentType,
-                                    "season" to poster.season,
-                                    "episode" to poster.episode,
-                                    "hasAddon" to (poster.addonId != null),
-                                ),
+                                mapOf("contentType" to poster.contentType, "hasAddon" to (poster.addonId != null)),
                             )
+                            session.returnToResults = true
                             onPosterSelected(poster)
                         },
-                        firstFocusRequester = firstResultFocusRequester,
-                        queryFieldFocusRequester = initialFocusRequester,
                     )
                 }
             }
@@ -284,179 +336,50 @@ fun SearchScreen(
 }
 
 @Composable
-private fun SearchResultsSections(
+private fun SearchResultsGrid(
     posters: List<HomePoster>,
+    initialIndex: Int,
+    onIndexFocused: (Int) -> Unit,
+    entryFocusRequester: FocusRequester,
+    onExitLeft: () -> Unit,
     onPosterSelected: (HomePoster) -> Unit,
-    firstFocusRequester: FocusRequester,
-    queryFieldFocusRequester: FocusRequester,
 ) {
-    val movies = remember(posters) {
-        posters.filter { isMovieType(it.contentType) || !isSeriesType(it.contentType) }
-    }
-    val shows = remember(posters) {
-        posters.filter { isSeriesType(it.contentType) }
-    }
-    val showBothSections = movies.isNotEmpty() && shows.isNotEmpty()
-    // The query field's DPAD_DOWN lands on whichever section renders first; the second section
-    // needs its own entry requester so Movies -> TV Shows is reachable at all.
-    val moviesEntryFocusRequester = remember { FocusRequester() }
-    val showsEntryFocusRequester = remember { FocusRequester() }
-    val moviesEntry = if (movies.isNotEmpty()) firstFocusRequester else moviesEntryFocusRequester
-    val showsEntry = if (movies.isEmpty()) firstFocusRequester else showsEntryFocusRequester
-    val listState = rememberLazyListState()
-    val focusScope = rememberCoroutineScope()
-    val showsRowItemIndex = if (movies.isEmpty()) 0 else 2
-
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(if (showBothSections) 6.dp else 12.dp),
+    val startIndex = initialIndex.coerceIn(0, posters.lastIndex)
+    var entryIndex by remember(posters) { mutableIntStateOf(startIndex) }
+    LazyVerticalGrid(
+        state = rememberLazyGridState(initialFirstVisibleItemIndex = startIndex - startIndex % ResultColumns),
+        columns = GridCells.Fixed(ResultColumns),
+        contentPadding = PaddingValues(start = 6.dp, end = 40.dp, top = 12.dp, bottom = 40.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        if (movies.isNotEmpty()) {
-            item(key = "section_movies_header") {
-                Text(
-                    "Movies",
-                    modifier = Modifier.padding(horizontal = SlugYardTvMetrics.ScreenHorizontalInset),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = SlugYardPalette.OnCanvas,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            item(key = "section_movies_row") {
-                SearchPosterRow(
-                    posters = movies,
-                    sectionKey = "movie",
-                    onPosterSelected = onPosterSelected,
-                    firstFocusRequester = moviesEntry,
-                    upFocusRequester = queryFieldFocusRequester,
-                    onFocusDown = if (shows.isEmpty()) {
-                        null
-                    } else {
-                        {
-                            focusScope.launch {
-                                listState.scrollToItem(showsRowItemIndex)
-                                showsEntry.requestFocusReliably(retries = 8)
-                            }
-                            Unit
-                        }
-                    },
-                    compactVerticalPadding = showBothSections,
-                )
-            }
-        }
-        if (shows.isNotEmpty()) {
-            item(key = "section_shows_header") {
-                Text(
-                    "TV Shows",
-                    modifier = Modifier.padding(horizontal = SlugYardTvMetrics.ScreenHorizontalInset),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = SlugYardPalette.OnCanvas,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            item(key = "section_shows_row") {
-                SearchPosterRow(
-                    posters = shows,
-                    sectionKey = "show",
-                    onPosterSelected = onPosterSelected,
-                    firstFocusRequester = showsEntry,
-                    onFocusUp = if (movies.isEmpty()) {
-                        null
-                    } else {
-                        {
-                            focusScope.launch {
-                                listState.scrollToItem(0)
-                                moviesEntry.requestFocusReliably(retries = 8)
-                            }
-                            Unit
-                        }
-                    },
-                    upFocusRequester = if (movies.isEmpty()) queryFieldFocusRequester else null,
-                    compactVerticalPadding = showBothSections,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SearchPosterRow(
-    posters: List<HomePoster>,
-    sectionKey: String,
-    onPosterSelected: (HomePoster) -> Unit,
-    firstFocusRequester: FocusRequester?,
-    upFocusRequester: FocusRequester? = null,
-    onFocusUp: (() -> Unit)? = null,
-    onFocusDown: (() -> Unit)? = null,
-    compactVerticalPadding: Boolean = false,
-) {
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(SlugYardTvMetrics.RowGap),
-        contentPadding = PaddingValues(
-            horizontal = SlugYardTvMetrics.ScreenHorizontalInset,
-            vertical = if (compactVerticalPadding) 10.dp else 14.dp,
-        ),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        itemsIndexed(posters, key = { _, poster -> "$sectionKey:${poster.id}" }) { index, poster ->
+        itemsIndexed(posters, key = { _, poster -> "${poster.contentType}:${poster.id}" }) { index, poster ->
             PosterCard(
                 poster = poster,
-                smoothFocusMovement = false,
                 onClick = { onPosterSelected(poster) },
                 showTypeBadge = true,
                 expandOnFocus = false,
-                cardWidth = SearchPosterWidth,
-                cardHeight = SearchPosterHeight,
-                focusRequester = if (index == 0) firstFocusRequester else null,
-                upFocusRequester = upFocusRequester,
-                onFocusUp = onFocusUp,
-                onFocusDown = onFocusDown,
+                useSpatialVerticalFocus = true,
+                focusRequester = entryFocusRequester.takeIf { index == entryIndex },
+                onExitLeft = onExitLeft.takeIf { index % ResultColumns == 0 },
+                lockFocusRight = index % ResultColumns == ResultColumns - 1 || index == posters.lastIndex,
+                onFocusedChanged = {
+                    if (it) {
+                        entryIndex = index
+                        onIndexFocused(index)
+                    }
+                },
             )
         }
     }
 }
 
 @Composable
-private fun SearchHint() {
-    Box(modifier = Modifier.fillMaxSize().padding(horizontal = SlugYardTvMetrics.ScreenHorizontalInset, vertical = 8.dp)) {
-        Text(
-            "Start typing to search across your installed addons.",
-            style = MaterialTheme.typography.bodyLarge,
-            color = SlugYardPalette.OnCanvasMuted,
-        )
-    }
-}
-
-@Composable
-private fun SearchLoading() {
-    Box(modifier = Modifier.fillMaxSize().padding(horizontal = SlugYardTvMetrics.ScreenHorizontalInset)) {
-        CircularProgressIndicator(color = SlugYardPalette.Accent)
-    }
-}
-
-@Composable
-private fun SearchEmpty(query: String) {
-    Box(modifier = Modifier.fillMaxSize().padding(horizontal = SlugYardTvMetrics.ScreenHorizontalInset, vertical = 8.dp)) {
-        Text(
-            "No results for \"${query.trim()}\".",
-            style = MaterialTheme.typography.titleMedium,
-            color = SlugYardPalette.OnCanvasMuted,
-        )
-    }
-}
-
-@Composable
-private fun SearchError(message: String, onRetry: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = SlugYardTvMetrics.ScreenHorizontalInset, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text(message, style = MaterialTheme.typography.bodyLarge, color = SlugYardPalette.OnCanvasMuted)
-        TvButton(
-            label = "Retry",
-            onClick = onRetry,
-            style = ButtonStyle.Primary,
-        )
-    }
+private fun SearchMessage(message: String) {
+    Text(
+        message,
+        modifier = Modifier.padding(top = 6.dp, end = 48.dp),
+        style = MaterialTheme.typography.titleMedium,
+        color = SlugYardPalette.OnCanvasMuted,
+    )
 }
