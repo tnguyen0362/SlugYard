@@ -1628,6 +1628,7 @@ private fun PlayerRuntimeController.attachPlayerListener(
                 )
             }
             finishLoadingDiagnostics("first_frame_rendered")
+            reapplyChosenSubtitle()
             if (isFirstFrame) {
                 liveDiagnostics = recordFirstFrameDiagnostics(exoPlayer, liveDiagnostics, playerSettings)
             }
@@ -2370,7 +2371,8 @@ internal suspend fun PlayerRuntimeController.prepareStartupSubtitles(
         mode
     }
 
-    if (effectiveMode == AddonSubtitleStartupMode.FAST_STARTUP) {
+    // The hosting screen searches for subtitles itself and delivers them whenever they arrive.
+    if (effectiveMode == AddonSubtitleStartupMode.FAST_STARTUP || subtitleMode) {
         return StartupSubtitlePreparation(emptyList(), emptyList(), false)
     }
     if (buildSubtitleFetchRequest() == null) {
@@ -2450,8 +2452,13 @@ internal fun PlayerRuntimeController.resetAddonSubtitleStateForNewStream() {
     addonSubtitleFetchJob?.cancel()
     addonSubtitleFetchJob = null
     addonSubtitleFetchGeneration++
-    addonSubtitles = emptyList()
-    autoSubtitleSelected = subtitleDisabledByPersistedPreference || subtitleAddonRestoredByPersistedPreference
+    // The host's search often finishes before the player has started. Clearing its results here is
+    // what made online subtitles come and go; the host clears them itself when the episode changes.
+    if (!subtitleMode) addonSubtitles = emptyList()
+    val sameEpisode = reapplySubtitleFor == currentVideoId
+    reapplyAddonSubtitle = _uiState.value.selectedAddonSubtitle.takeIf { subtitleMode && sameEpisode }
+    reapplySubtitleFor = currentVideoId
+    autoSubtitleSelected = reapplyAddonSubtitle != null || subtitleDisabledByPersistedPreference || subtitleAddonRestoredByPersistedPreference
     hasScannedTextTracksOnce = false
     pendingAddonSubtitleLanguage = null
     pendingAddonSubtitleTrackId = null
@@ -2461,10 +2468,10 @@ internal fun PlayerRuntimeController.resetAddonSubtitleStateForNewStream() {
     attachedAddonSubtitleKeys = emptySet()
     _uiState.update {
         it.copy(
-            addonSubtitles = emptyList(),
+            addonSubtitles = if (subtitleMode) it.addonSubtitles else emptyList(),
             selectedAddonSubtitle = null,
             selectedSubtitleTrackIndex = -1,
-            isLoadingAddonSubtitles = false,
+            isLoadingAddonSubtitles = subtitleMode && it.isLoadingAddonSubtitles,
             addonSubtitlesError = null
         )
     }

@@ -38,7 +38,6 @@ fun SettingsScreen(
     onUninstallAddon: suspend (manifestUrl: String) -> Unit,
     onOpenProfiles: () -> Unit,
     onOpenCloudFiles: () -> Unit,
-    onExitLeft: () -> Unit,
     contentFocusRequester: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
@@ -51,7 +50,6 @@ fun SettingsScreen(
         selected = section,
         onSelected = { section = it },
         entryFocusRequester = contentFocusRequester,
-        onExitLeft = onExitLeft,
         modifier = modifier,
     ) { shown ->
         when (shown) {

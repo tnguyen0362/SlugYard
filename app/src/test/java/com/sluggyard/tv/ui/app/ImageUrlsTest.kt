@@ -26,6 +26,16 @@ class ImageUrlsTest {
     }
 
     @Test
+    fun cardPosterUrl_downloadsNoMoreThanTheCardShows() {
+        val metahub = "https://images.metahub.space/poster/medium/tt1/img"
+        assertEquals("https://images.metahub.space/poster/small/tt1/img", cardPosterUrl(metahub, 232))
+        assertEquals("https://images.metahub.space/poster/medium/tt1/img", cardPosterUrl(metahub, 464))
+        assertEquals("https://images.metahub.space/poster/large/tt1/img", cardPosterUrl(metahub, 700))
+        assertEquals("https://image.tmdb.org/t/p/w342/a.jpg", cardPosterUrl("https://image.tmdb.org/t/p/w780/a.jpg", 232))
+        assertEquals("https://other.example/a.jpg", cardPosterUrl("https://other.example/a.jpg", 232))
+    }
+
+    @Test
     fun preferTvBackdropUrl_upgradesSmallTmdbTokensTo1280() {
         assertEquals(
             "https://image.tmdb.org/t/p/w1280/poster.jpg",

@@ -36,7 +36,7 @@ fun MyListScreen(
     onPosterSelected: (HomePoster) -> Unit,
     onPosterLongPress: (HomePoster) -> Unit,
     onBrowse: () -> Unit,
-    onExitLeft: () -> Unit,
+    onExitUp: () -> Unit,
     contentFocusRequester: FocusRequester,
     gridState: LazyGridState,
     focusMemory: HomeFocusMemory,
@@ -50,10 +50,10 @@ fun MyListScreen(
         modifier = modifier
             .fillMaxSize()
             .background(SlugYardPalette.Canvas)
-            .padding(start = SlugYardTvMetrics.RailContentStart - 8.dp, top = 34.dp),
+            .padding(start = SlugYardTvMetrics.ScreenHorizontalInset - 8.dp, top = SlugYardTvMetrics.TopBarContentTop),
     ) {
         Text(
-            "My list",
+            "My List",
             modifier = Modifier.padding(start = 8.dp, bottom = 10.dp),
             style = MaterialTheme.typography.displaySmall,
             color = SlugYardPalette.OnCanvas,
@@ -76,7 +76,7 @@ fun MyListScreen(
         LazyVerticalGrid(
             columns = GridCells.Fixed(Columns),
             state = gridState,
-            contentPadding = PaddingValues(start = 8.dp, end = 32.dp, top = 6.dp, bottom = 40.dp),
+            contentPadding = PaddingValues(start = 8.dp, end = 40.dp, top = 12.dp, bottom = 40.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -88,7 +88,7 @@ fun MyListScreen(
                     focusRequester = contentFocusRequester
                         .takeIf { index == entryIndex.coerceIn(0, posters.lastIndex) },
                     useSpatialVerticalFocus = true,
-                    onExitLeft = onExitLeft.takeIf { index % Columns == 0 },
+                    onFocusUp = onExitUp.takeIf { index < Columns },
                     lockFocusRight = index % Columns == Columns - 1 || index == posters.lastIndex,
                     onFocusedChanged = { focused ->
                         if (focused) {

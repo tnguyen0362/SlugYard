@@ -1,5 +1,7 @@
 package com.sluggyard.tv.ui.app.player
 
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -32,6 +34,10 @@ fun PlayerSkipOverlay(
     state: PlayerUiState,
     actions: PlayerSkipActions,
     focusRequester: FocusRequester,
+    /** Where Down leads while the controls are open. */
+    menu: FocusRequester,
+    /** Lets the controls lead back here. */
+    fromMenu: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
     val interval = state.activeSkipInterval
@@ -42,8 +48,9 @@ fun PlayerSkipOverlay(
         state.postPlayMode == null
     LaunchedEffect(visible) { actions.onVisibilityChanged(visible) }
     // Once per segment. Re-requesting whenever the controls toggle would steal OK from Play/Pause.
-    LaunchedEffect(visible, interval?.startTime, interval?.type) {
-        if (visible) focusRequester.requestFocusReliably(retries = 10)
+    // Takes the cursor only from the bare video, never from a viewer using the menu.
+    LaunchedEffect(visible, interval?.startTime, interval?.type, state.showControls) {
+        if (visible && !state.showControls) focusRequester.requestFocusReliably(retries = 10)
     }
     val bottom by animateDpAsState(if (state.showControls) 122.dp else 32.dp, tween(160), label = "skip position")
     AnimatedVisibility(visible = visible, enter = fadeIn(tween(180)), exit = fadeOut(tween(220))) {
@@ -55,6 +62,13 @@ fun PlayerSkipOverlay(
                 focusRequester = focusRequester,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .focusRequester(fromMenu)
+                    .focusProperties {
+                        if (state.showControls) {
+                            down = menu
+                            left = menu
+                        }
+                    }
                     .padding(end = SlugYardTvMetrics.ScreenHorizontalInset, bottom = bottom),
             )
         }

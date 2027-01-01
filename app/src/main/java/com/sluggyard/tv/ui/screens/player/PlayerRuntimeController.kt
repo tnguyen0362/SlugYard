@@ -418,6 +418,11 @@ class PlayerRuntimeController(
     internal var lastActiveSkipType: String? = null
     internal var autoSubtitleSelected: Boolean = false
     internal var subtitleMode: Boolean = false
+    /** Versions or Episodes is open over the controls. */
+    internal var hostSheetOpen: Boolean = false
+    /** Online subtitle in use when the player had to restart, and the episode it belongs to. */
+    internal var reapplyAddonSubtitle: com.sluggyard.tv.domain.model.Subtitle? = null
+    internal var reapplySubtitleFor: String? = null
     /** Rewrite player owns addon subtitle fetching; Search re-runs [SubtitleDataSource]. */
     internal var rewriteSubtitleSearchHandler: (() -> Unit)? = null
     /** Starts the next episode from the hosting screen. */

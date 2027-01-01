@@ -367,7 +367,7 @@ class MpvPlayerSurfaceView @JvmOverloads constructor(
         postDelayed(aspectReapplyRunnable, delayMs)
     }
 
-    fun applySubtitleStyle(style: SubtitleStyleSettings) {
+    fun applySubtitleStyle(style: SubtitleStyleSettings, lift: Float? = null) {
         if (!initialized) return
         runCatching {
             val scale = (style.size / 100.0).coerceIn(0.5, 3.0)
@@ -377,7 +377,7 @@ class MpvPlayerSurfaceView @JvmOverloads constructor(
             val subPos = (MPV_SUB_POS_AT_ZERO - clampedOffset.toDouble()).coerceIn(
                 MPV_SUB_POS_AT_ZERO - SUBTITLE_VERTICAL_OFFSET_MAX,
                 MPV_SUB_POS_AT_ZERO - SUBTITLE_VERTICAL_OFFSET_MIN
-            )
+            ).coerceAtMost(100.0 - (lift ?: 0f) * 100.0)
             val outlineSize = when {
                 !style.outlineEnabled -> 0.0
                 else -> style.outlineWidth.coerceIn(1, 6).toDouble()
@@ -396,6 +396,8 @@ class MpvPlayerSurfaceView @JvmOverloads constructor(
             mpv.setPropertyDouble("sub-pos", subPos)
             // Position is fully owned by sub-pos; do not add a second vertical lift.
             mpv.setPropertyInt("sub-margin-y", 0)
+            // In units of a 1280-wide picture; TVs cut off the outer edge.
+            mpv.setPropertyInt("sub-margin-x", 110)
             mpv.setPropertyDouble("sub-shadow-offset", 0.0)
             mpv.setPropertyString("sub-border-style", borderStyle)
             mpv.setPropertyString("sub-color", toMpvColor(style.textColor))

@@ -4,6 +4,18 @@ import android.app.Activity
 import android.content.Intent
 import android.os.SystemClock
 import android.speech.RecognizerIntent
+import com.sluggyard.tv.ui.design.glassPanel
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -21,10 +33,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,12 +79,12 @@ import com.sluggyard.tv.ui.design.SlugYardPalette
 import com.sluggyard.tv.ui.design.SlugYardTvMetrics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 
 /** How long to let typing settle before firing a query, so every keystroke does not fan out a
  * request across every enabled addon search catalog. */
-private const val SEARCH_DEBOUNCE_MS = 450L
+private const val SEARCH_DEBOUNCE_MS = 280L
 private const val KeyColumns = 6
-private const val ResultColumns = 4
 private val KeyGap = 4.dp
 private val KeyWidth = 38.dp
 private val KeyRows = ("abcdefghijklmnopqrstuvwxyz0123456789").chunked(KeyColumns)
@@ -90,22 +102,23 @@ class SearchSession {
     var resultState: SearchResultState by mutableStateOf(SearchResultState.Idle)
     internal var lastKey by mutableStateOf("a")
     internal var loadedQuery: String? = null
-    internal var resultIndex = 0
+    internal var activeRow: String? = null
+    internal val indexByRow = mutableMapOf<String, Int>()
     internal var returnToResults = false
 }
 
 /**
- * Keyboard on the left, live results on the right. The keyboard is part of the screen because a
+ * Keyboard on the left, live results on the right: a row of movies and a row of shows, both in view. The keyboard is part of the screen because a
  * system keyboard would cover the results and take over the D-pad. A connected keyboard and the
  * remote's microphone type into the same query.
  */
 @Composable
 fun SearchScreen(
     session: SearchSession,
-    search: suspend (String) -> List<HomePoster>,
+    search: (String) -> Flow<List<HomePoster>>,
     onPosterSelected: (HomePoster) -> Unit,
     contentFocusRequester: FocusRequester,
-    onExitLeft: () -> Unit,
+    onExitUp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var query by session::query
@@ -120,6 +133,16 @@ fun SearchScreen(
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_PROMPT, "Say a movie or show")
+    }
+    var dictating by remember { mutableStateOf(false) }
+    if (dictating) {
+        DictationDialog(
+            onDone = { spoken ->
+                spoken.trim().lowercase().takeIf(String::isNotEmpty)?.let { query = it }
+                dictating = false
+            },
+            onDismiss = { dictating = false },
+        )
     }
     val voiceAvailable = remember { voiceIntent.resolveActivity(context.packageManager) != null }
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -146,8 +169,10 @@ fun SearchScreen(
         if (trimmed == session.loadedQuery && resultState is SearchResultState.Loaded) return@LaunchedEffect
         // The results are about to be replaced; the cursor cannot stay on them.
         if (resultsFocused) contentFocusRequester.requestFocusReliably()
-        session.resultIndex = 0
-        resultState = SearchResultState.Loading
+        session.activeRow = null
+        session.indexByRow.clear()
+        // Earlier results stay up while the next ones load, so typing never blanks the screen.
+        if (resultState !is SearchResultState.Loaded) resultState = SearchResultState.Loading
         delay(SEARCH_DEBOUNCE_MS)
         val startedAt = SystemClock.elapsedRealtime()
         ExperimentalDiagnostics.event(
@@ -160,7 +185,11 @@ fun SearchScreen(
             ),
         )
         try {
-            val posters = search(trimmed)
+            var posters = emptyList<HomePoster>()
+            search(trimmed).collect {
+                posters = it
+                resultState = SearchResultState.Loaded(it)
+            }
             resultState = SearchResultState.Loaded(posters)
             session.loadedQuery = trimmed
             ExperimentalDiagnostics.event(
@@ -215,10 +244,11 @@ fun SearchScreen(
                     else -> false
                 }
             }
-            .padding(start = SlugYardTvMetrics.RailContentStart, top = 36.dp),
+            .padding(start = SlugYardTvMetrics.ScreenHorizontalInset, top = SlugYardTvMetrics.TopBarContentTop),
     ) {
         Column(modifier = Modifier.width(KeyWidth * KeyColumns + KeyGap * (KeyColumns - 1))) {
-            Row(Modifier.height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+              Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     query.ifEmpty { "Search" },
                     style = MaterialTheme.typography.displaySmall,
@@ -229,6 +259,15 @@ fun SearchScreen(
                 )
                 Box(
                     Modifier.padding(start = 3.dp).width(2.dp).height(28.dp).background(SlugYardPalette.Accent),
+                )
+              }
+                MicButton(
+                    onClick = {
+                        // Fire TV has no voice app to call; its own keyboard takes dictation instead.
+                        val opened = voiceAvailable && runCatching { voiceLauncher.launch(voiceIntent) }.isSuccess
+                        if (!opened) dictating = true
+                    },
+                    onExitRight = { if (hasRightTarget) runCatching { resultsFocusRequester.requestFocus() } },
                 )
             }
             Spacer(Modifier.height(18.dp))
@@ -244,7 +283,7 @@ fun SearchScreen(
                         .onPreviewKeyEvent { event ->
                             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                             when {
-                                event.key == Key.DirectionLeft && firstInRow -> { onExitLeft(); true }
+                                event.key == Key.DirectionLeft && firstInRow -> true
                                 event.key == Key.DirectionRight && lastInRow -> {
                                     if (hasRightTarget) runCatching { resultsFocusRequester.requestFocus() }
                                     true
@@ -286,18 +325,9 @@ fun SearchScreen(
                     SearchKey("Delete", wide, firstInRow = false, lastInRow = false)
                     SearchKey("Clear", wide, firstInRow = false, lastInRow = true)
                 }
-                if (voiceAvailable) {
-                    SearchKey(
-                        "Search by voice",
-                        KeyWidth * KeyColumns + KeyGap * (KeyColumns - 1),
-                        firstInRow = true,
-                        lastInRow = true,
-                        onPress = { runCatching { voiceLauncher.launch(voiceIntent) } },
-                    )
-                }
             }
         }
-        Spacer(Modifier.width(36.dp))
+        Spacer(Modifier.width(26.dp))
         Box(modifier = Modifier.fillMaxSize().onFocusChanged { resultsFocused = it.hasFocus }) {
             when (val state = resultState) {
                 SearchResultState.Idle -> SearchMessage("Results appear here as you type.")
@@ -313,12 +343,12 @@ fun SearchScreen(
                 is SearchResultState.Loaded -> if (state.posters.isEmpty()) {
                     SearchMessage("Nothing found for \"${query.trim()}\". Try fewer letters.")
                 } else {
-                    SearchResultsGrid(
+                    SearchResultRows(
                         posters = state.posters,
-                        initialIndex = session.resultIndex,
-                        onIndexFocused = { session.resultIndex = it },
+                        session = session,
                         entryFocusRequester = resultsFocusRequester,
                         onExitLeft = { runCatching { contentFocusRequester.requestFocus() } },
+                        onExitUp = onExitUp,
                         onPosterSelected = { poster ->
                             ExperimentalDiagnostics.event(
                                 "search",
@@ -336,40 +366,137 @@ fun SearchScreen(
 }
 
 @Composable
-private fun SearchResultsGrid(
+private fun MicButton(onClick: () -> Unit, onExitRight: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    Box(
+        modifier = Modifier
+            .onPreviewKeyEvent { event ->
+                when {
+                    event.type != KeyEventType.KeyDown -> false
+                    event.key == Key.DirectionRight -> { onExitRight(); true }
+                    event.key == Key.DirectionLeft -> true
+                    else -> false
+                }
+            }
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(if (focused) SlugYardPalette.FocusRing else SlugYardPalette.Control)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .semantics { contentDescription = "Search by voice"; role = Role.Button },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Rounded.Mic,
+            contentDescription = null,
+            tint = if (focused) SlugYardPalette.OnFocus else SlugYardPalette.OnCanvas,
+            modifier = Modifier.size(21.dp),
+        )
+    }
+}
+
+/** The system keyboard, for its microphone. */
+@Composable
+private fun DictationDialog(onDone: (String) -> Unit, onDismiss: () -> Unit) {
+    // Starts empty: what is said replaces the old search instead of being added to it.
+    var text by remember { mutableStateOf("") }
+    val field = remember { FocusRequester() }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        LaunchedEffect(Unit) { field.requestFocusReliably(retries = 10) }
+        Column(
+            modifier = Modifier
+                .width(520.dp)
+                .glassPanel(RoundedCornerShape(SlugYardTvMetrics.SheetCornerRadius))
+                .padding(26.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text("Say a movie or show", style = MaterialTheme.typography.headlineSmall, color = SlugYardPalette.OnCanvas)
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onDone(text) }),
+                modifier = Modifier.fillMaxWidth().focusRequester(field),
+            )
+            Text(
+                "Use the microphone on the keyboard or your remote, or type.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = SlugYardPalette.OnCanvasMuted,
+            )
+        }
+    }
+}
+
+private fun HomePoster.isMovie(): Boolean = contentType?.lowercase() in setOf("movie", "movies", "film", "films")
+
+@Composable
+private fun SearchResultRows(
     posters: List<HomePoster>,
-    initialIndex: Int,
-    onIndexFocused: (Int) -> Unit,
+    session: SearchSession,
     entryFocusRequester: FocusRequester,
     onExitLeft: () -> Unit,
+    onExitUp: () -> Unit,
     onPosterSelected: (HomePoster) -> Unit,
 ) {
-    val startIndex = initialIndex.coerceIn(0, posters.lastIndex)
-    var entryIndex by remember(posters) { mutableIntStateOf(startIndex) }
-    LazyVerticalGrid(
-        state = rememberLazyGridState(initialFirstVisibleItemIndex = startIndex - startIndex % ResultColumns),
-        columns = GridCells.Fixed(ResultColumns),
-        contentPadding = PaddingValues(start = 6.dp, end = 40.dp, top = 12.dp, bottom = 40.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        itemsIndexed(posters, key = { _, poster -> "${poster.contentType}:${poster.id}" }) { index, poster ->
-            PosterCard(
-                poster = poster,
-                onClick = { onPosterSelected(poster) },
-                showTypeBadge = true,
-                expandOnFocus = false,
-                useSpatialVerticalFocus = true,
-                focusRequester = entryFocusRequester.takeIf { index == entryIndex },
-                onExitLeft = onExitLeft.takeIf { index % ResultColumns == 0 },
-                lockFocusRight = index % ResultColumns == ResultColumns - 1 || index == posters.lastIndex,
-                onFocusedChanged = {
-                    if (it) {
-                        entryIndex = index
-                        onIndexFocused(index)
+    val rows = remember(posters) {
+        val (movies, shows) = posters.partition(HomePoster::isMovie)
+        listOf("Movies" to movies, "TV Shows" to shows).filter { it.second.isNotEmpty() }
+    }
+    val requesters = remember { mutableMapOf<String, FocusRequester>() }
+    var activeRow by remember { mutableStateOf(session.activeRow) }
+    val entryRow = rows.firstOrNull { it.first == activeRow }?.first ?: rows.first().first
+    fun moveTo(index: Int) {
+        rows.getOrNull(index)?.let { runCatching { requesters[it.first]?.requestFocus() } }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        rows.forEachIndexed { rowIndex, (title, items) ->
+            key(title) {
+                var entryIndex by remember { mutableIntStateOf(session.indexByRow[title] ?: 0) }
+                // New results start over from their first poster.
+                LaunchedEffect(session.indexByRow.isEmpty(), items.firstOrNull()?.id) {
+                    if (title !in session.indexByRow) entryIndex = 0
+                }
+                val rowRequester = remember { requesters.getOrPut(title) { FocusRequester() } }
+                val entry = entryIndex.coerceIn(0, items.lastIndex)
+                Text(
+                    title,
+                    modifier = Modifier.padding(start = 10.dp).height(22.dp),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xD9FFFFFF),
+                )
+                LazyRow(
+                    state = rememberLazyListState(initialFirstVisibleItemIndex = entry),
+                    contentPadding = PaddingValues(start = 10.dp, end = SlugYardTvMetrics.ScreenHorizontalInset, top = 8.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    itemsIndexed(items, key = { _, poster -> "${poster.contentType}:${poster.id}" }) { index, poster ->
+                        PosterCard(
+                            poster = poster,
+                            onClick = { onPosterSelected(poster) },
+                            expandOnFocus = false,
+                            focusRequester = when {
+                                index != entry -> null
+                                title == entryRow -> entryFocusRequester.also { requesters[title] = it }
+                                else -> rowRequester.also { requesters[title] = it }
+                            },
+                            onFocusUp = { if (rowIndex == 0) onExitUp() else moveTo(rowIndex - 1) },
+                            onFocusDown = { moveTo(rowIndex + 1) },
+                            onExitLeft = onExitLeft.takeIf { index == 0 },
+                            lockFocusRight = index == items.lastIndex,
+                            onFocusedChanged = { focused ->
+                                if (focused) {
+                                    entryIndex = index
+                                    activeRow = title
+                                    session.activeRow = title
+                                    session.indexByRow[title] = index
+                                }
+                            },
+                        )
                     }
-                },
-            )
+                }
+            }
         }
     }
 }

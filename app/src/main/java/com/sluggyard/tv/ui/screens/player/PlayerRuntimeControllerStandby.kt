@@ -8,9 +8,11 @@ import android.util.Log
 import com.sluggyard.tv.R
 import com.sluggyard.tv.core.debrid.DirectDebridResolveResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -79,7 +81,8 @@ internal fun PlayerRuntimeController.resumeWithFreshPlayerIfStale(): Boolean {
         while (!awaitNetwork()) {
             _uiState.update { it.copy(loadingMessage = context.getString(R.string.player_loading_waiting_network)) }
         }
-        ExoPlayerPerformanceHelper.sharedConnectionPool.evictAll()
+        // Closing a secure connection writes to the network, which Android forbids on the main thread.
+        withContext(Dispatchers.IO) { ExoPlayerPerformanceHelper.sharedConnectionPool.evictAll() }
         val freshUrl = infoHash?.let { hash ->
             withTimeoutOrNull(LINK_REFRESH_TIMEOUT_MS) {
                 try {

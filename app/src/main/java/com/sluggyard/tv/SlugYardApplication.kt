@@ -167,6 +167,13 @@ class SlugYardApplication : Application(), SingletonImageLoader.Factory {
                             OkHttpClient.Builder()
                                 .followRedirects(true)
                                 .followSslRedirects(true)
+                                // Posters share one host; five at a time made a screen fill in waves.
+                                .dispatcher(
+                                    okhttp3.Dispatcher().apply {
+                                        maxRequests = 32
+                                        maxRequestsPerHost = 16
+                                    },
+                                )
                                 .build()
                         }
                     )

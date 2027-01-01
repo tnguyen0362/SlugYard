@@ -278,6 +278,15 @@ internal fun VersionItem(
                     fileSizeBytes = stream.videoSizeBytes,
                     showFileSizeBadge = false,
                     focused = focused,
+                    // The badge artwork is white; give it something dark to sit on.
+                    modifier = if (focused) {
+                        Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(SlugYardPalette.OnFocus)
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                    } else {
+                        Modifier
+                    },
                 )
             }
         }

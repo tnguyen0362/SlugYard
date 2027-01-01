@@ -8,9 +8,15 @@ import com.sluggyard.tv.core.addonprotocol.StremioResponseDecoder
 import com.sluggyard.tv.ui.app.home.HomePoster
 import com.sluggyard.tv.ui.app.posterDedupeKey
 import com.sluggyard.tv.ui.app.streams.ReleasedTitleFilter
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.IOException
 
 /**
  * Fan-out text search across every enabled addon's search-eligible catalogs.
@@ -27,16 +33,32 @@ class SearchDataSource(
     /** Null when the viewer chose to see unreleased titles. */
     private val releasedTitles: suspend () -> ReleasedTitleFilter? = { null },
 ) {
-    suspend fun search(query: String): List<HomePoster> {
+    private val recent = object : LinkedHashMap<String, List<HomePoster>>(0, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<HomePoster>>?) = size > RECENT_QUERIES
+    }
+
+    /**
+     * Results so far, each emission extending the one before. The first source to answer is shown
+     * at once; waiting for all of them held every poster back for the slowest one.
+     */
+    fun search(query: String): Flow<List<HomePoster>> = channelFlow {
         val trimmed = query.trim()
-        if (trimmed.isBlank()) return emptyList()
+        if (trimmed.isBlank()) return@channelFlow
+        val key = trimmed.lowercase()
+        synchronized(recent) { recent[key] }?.let {
+            send(it)
+            return@channelFlow
+        }
 
         val releaseFilter = releasedTitles()
-        return coroutineScope {
+        var failures = 0
+        val found = LinkedHashMap<String, HomePoster>()
+        val merging = Mutex()
+        coroutineScope {
             registrySnapshot().enabledAddons.flatMap { addon ->
                 AddonManifestPolicy.searchEligibleCatalogs(addon.manifest).map { catalog ->
-                    async {
-                        runCatching {
+                    launch {
+                        val posters = try {
                             when (
                                 val result = gateway.fetchCatalog(
                                     manifestUrl = addon.configuredManifestUrl ?: addon.manifestUrl,
@@ -72,12 +94,28 @@ class SearchDataSource(
                                                 ?.let { "IMDb" },
                                         )
                                     }
-                                else -> emptyList()
+                                else -> null
                             }
-                        }.getOrDefault(emptyList())
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                        merging.withLock {
+                            if (posters == null) failures++
+                            val before = found.size
+                            posters.orEmpty().forEach { found.putIfAbsent(posterDedupeKey(it.contentType, it.id), it) }
+                            if (found.size > before) send(found.values.toList())
+                        }
                     }
                 }
-            }.awaitAll().flatten().distinctBy { posterDedupeKey(it.contentType, it.id) }
+            }.joinAll()
         }
+        if (found.isEmpty() && failures > 0) throw IOException("No search source answered")
+        if (failures == 0) synchronized(recent) { recent[key] = found.values.toList() }
+    }
+
+    private companion object {
+        const val RECENT_QUERIES = 24
     }
 }

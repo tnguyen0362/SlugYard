@@ -145,6 +145,12 @@ class PlayerViewModel @Inject constructor(
         controller.stopAndRelease()
     }
 
+    /** The controls wait behind an open sheet, so closing it returns to the menu. */
+    fun setHostSheetOpen(open: Boolean) {
+        controller.hostSheetOpen = open
+        if (!open) controller.scheduleHideControls()
+    }
+
     fun scheduleHideControls() {
         controller.scheduleHideControls()
     }

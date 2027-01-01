@@ -23,19 +23,17 @@ internal data class HomeArtworkRenderState(
 /**
  * Enforces the focused-card artwork contract independently of Compose and Coil timing.
  *
- * Focused landscape-capable cards expand their frame, but must **fail-open to portrait** until
- * landscape successfully paints (and stay on portrait if landscape never loads). Hiding both
- * produced blank grey CW/catalog cards on leanback SOCs under Coil pressure.
+ * The frame opens together with its wide picture, never before it: a card whose landscape art is
+ * slow or missing simply stays a poster. Opening first showed an empty grey box.
  */
 internal fun homeArtworkRenderState(
     focused: Boolean,
     wantsLandscape: Boolean,
     landscapePainted: Boolean,
 ): HomeArtworkRenderState {
-    val expandLandscapeFrame = focused && wantsLandscape
-    val showLandscape = expandLandscapeFrame && landscapePainted
+    val showLandscape = focused && wantsLandscape && landscapePainted
     return HomeArtworkRenderState(
-        expandLandscapeFrame = expandLandscapeFrame,
+        expandLandscapeFrame = showLandscape,
         // Portrait remains visible whenever landscape is not painted — load or permanent miss.
         showPortrait = !showLandscape,
         showLandscape = showLandscape,

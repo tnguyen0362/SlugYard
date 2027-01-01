@@ -10,14 +10,14 @@ import org.junit.Test
 
 class HomeArtworkPolicyTest {
     @Test
-    fun `focused landscape cache miss keeps portrait fail-open`() {
+    fun `focused landscape cache miss stays a poster instead of opening an empty frame`() {
         val state = homeArtworkRenderState(
             focused = true,
             wantsLandscape = true,
             landscapePainted = false,
         )
 
-        assertTrue(state.expandLandscapeFrame)
+        assertFalse(state.expandLandscapeFrame)
         assertTrue(state.showPortrait)
         assertFalse(state.showLandscape)
         assertFalse(state.showLandscapeChrome)

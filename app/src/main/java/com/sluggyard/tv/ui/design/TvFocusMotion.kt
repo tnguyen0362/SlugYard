@@ -34,15 +34,15 @@ fun Modifier.tvLift(focused: Boolean, shape: Shape, scale: Float = 1.08f): Modif
             val grown = 1f + (scale - 1f) * lift
             scaleX = grown
             scaleY = grown
-            shadowElevation = 20.dp.toPx() * lift.coerceIn(0f, 1f)
+            shadowElevation = 28.dp.toPx() * lift.coerceIn(0f, 1f)
             this.shape = shape
             clip = true
         }
-        .then(if (focused) Modifier.border(1.5.dp, FocusEdge, shape) else Modifier)
+        .then(if (focused) Modifier.border(1.dp, FocusEdge, shape) else Modifier)
 }
 
 /** Light catching the rim of a raised card. */
-private val FocusEdge = Brush.verticalGradient(listOf(Color(0xE6FFFFFF), Color(0x80FFFFFF)))
+private val FocusEdge = Brush.verticalGradient(listOf(Color(0x73FFFFFF), Color(0x1FFFFFFF)))
 
 private val PanelFill = Brush.verticalGradient(listOf(Color(0xFA2A2C34), Color(0xFA191A20)))
 private val PanelEdge = Brush.verticalGradient(listOf(Color(0x3DFFFFFF), Color(0x12FFFFFF)))

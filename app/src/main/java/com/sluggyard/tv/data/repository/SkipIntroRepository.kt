@@ -7,6 +7,8 @@ import com.sluggyard.tv.data.remote.api.ArmApi
 import com.sluggyard.tv.data.remote.api.ArmEntry
 import com.sluggyard.tv.data.remote.api.IntroDbApi
 import com.sluggyard.tv.data.remote.api.IntroDbSegment
+import com.sluggyard.tv.data.remote.api.TheIntroDbApi
+import com.sluggyard.tv.data.remote.api.TheIntroDbSegment
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -22,6 +24,21 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal fun malEntryForSeason(entries: List<ArmEntry>, season: Int): ArmEntry? =
     entries.firstOrNull { it.season == season }
         ?: entries.takeIf { list -> list.all { it.season == null } }?.getOrNull(season - 1)
+
+/** Segments shorter than this are placeholders ("no intro here"), not something to skip. */
+private const val MIN_SEGMENT_MS = 5_000L
+
+/** Credits with no end run to the end of the file, whose length is not known here. */
+private const val OPEN_ENDED_CREDITS_MS = 15 * 60_000L
+
+internal fun theIntroDbInterval(segments: List<TheIntroDbSegment>?, type: String): SkipInterval? =
+    segments.orEmpty().mapNotNull { segment ->
+        val start = segment.startMs ?: 0L
+        val end = segment.endMs
+            ?: if (type == "outro" && segment.startMs != null) start + OPEN_ENDED_CREDITS_MS else return@mapNotNull null
+        if (end - start < MIN_SEGMENT_MS) return@mapNotNull null
+        SkipInterval(startTime = start / 1000.0, endTime = end / 1000.0, type = type, provider = "theintrodb")
+    }.maxByOrNull { it.endTime - it.startTime }
 
 /** Cap how long IntroDB waits on AniSkip enrichment once opening segments are already known. */
 private const val ANISKIP_ENRICH_TIMEOUT_MS = 2_500L
@@ -41,6 +58,7 @@ data class SkipInterval(
 @Singleton
 class SkipIntroRepository @Inject constructor(
     private val introDbApi: IntroDbApi,
+    private val theIntroDbApi: TheIntroDbApi,
     private val aniSkipApi: AniSkipApi,
     private val armApi: ArmApi
 ) {
@@ -159,7 +177,33 @@ class SkipIntroRepository @Inject constructor(
         else -> null
     }
 
-    private suspend fun fetchIntroDb(imdbId: String, season: Int, episode: Int): List<SkipInterval> {
+    /** Both community databases at once; each has shows the other lacks, K-dramas above all. */
+    private suspend fun fetchIntroDb(imdbId: String, season: Int, episode: Int): List<SkipInterval> = coroutineScope {
+        val second = async { fetchTheIntroDb(imdbId, season, episode) }
+        val first = fetchPrimaryIntroDb(imdbId, season, episode)
+        if (first.any { segmentCategory(it.type) == "opening" } && first.any { segmentCategory(it.type) == "ending" }) {
+            second.cancel()
+            first
+        } else {
+            mergeByPriority(first, second.await())
+        }
+    }
+
+    private suspend fun fetchTheIntroDb(imdbId: String, season: Int, episode: Int): List<SkipInterval> = try {
+        val body = theIntroDbApi.getMedia(imdbId, season, episode).takeIf { it.isSuccessful }?.body()
+        listOfNotNull(
+            theIntroDbInterval(body?.intro, "intro"),
+            theIntroDbInterval(body?.recap, "recap"),
+            theIntroDbInterval(body?.credits, "outro"),
+        )
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Log.w("SkipIntro", "TheIntroDB request failed for $imdbId S${season}E${episode}", error)
+        emptyList()
+    }
+
+    private suspend fun fetchPrimaryIntroDb(imdbId: String, season: Int, episode: Int): List<SkipInterval> {
         return try {
             val response = introDbApi.getSegments(imdbId, season, episode)
             val data = response.body()

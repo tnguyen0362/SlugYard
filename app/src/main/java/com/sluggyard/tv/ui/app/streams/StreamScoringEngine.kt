@@ -200,7 +200,7 @@ internal object StreamScoringEngine {
                 playPool = gatedPlayPool(uncachedPool, context, kind)
             }
         }
-        val winner = playPool.maxWithOrNull(rankComparator(context)) ?: return null
+        val winner = bestFirst(playPool, context).firstOrNull() ?: return null
         val winnerRank = rank(winner, context)
         // During Finding (Instant-only), refuse weak anime Instant traps so Dual/ASS can still land:
         // mono PGS remuxes and plain SRT WEB dumps (Angel Next Door Instant English SRT).
@@ -272,7 +272,7 @@ internal object StreamScoringEngine {
             .filterNot { it.isExcludedResolution() }
             .distinctBy { it.dedupeKey() }
         val safePool = wellFormed.filterNot { it.isKnownUnsupportedDolbyVision() }.ifEmpty { wellFormed }
-        return safePool.sortedWith(rankComparator(context).reversed())
+        return bestFirst(safePool, context)
     }
 
     fun rank(candidate: StreamCandidate, context: Context): Rank {
@@ -380,9 +380,13 @@ internal object StreamScoringEngine {
     fun filterForDisplay(candidates: List<StreamCandidate>): List<StreamCandidate> =
         candidates.filterNot { it.isExcludedResolution() }
 
-    private fun rankComparator(context: Context): Comparator<StreamCandidate> =
-        compareBy<StreamCandidate> { rank(it, context) }
-            .thenBy { it.id }
+    /** Ranking reads every tag in a name, so each row is ranked once, not once per comparison. */
+    private fun bestFirst(pool: List<StreamCandidate>, context: Context): List<StreamCandidate> =
+        pool.map { it to rank(it, context) }
+            .sortedWith(
+                compareByDescending<Pair<StreamCandidate, Rank>> { it.second }.thenByDescending { it.first.id },
+            )
+            .map { it.first }
 
     private data class TrackSignals(
         val softsubFit: Int,

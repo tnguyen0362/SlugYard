@@ -28,12 +28,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.Tv
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LocalContentColor
@@ -41,6 +35,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -901,6 +898,10 @@ private fun AppContent(
     var streamMessage by remember { mutableStateOf<String?>(null) }
     var autoPickFinishedFor by remember { mutableStateOf<String?>(null) }
     var autoPickRejectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // Turned down only for their subtitles. Online subtitles can make up for that, so after a few
+    // of these the best file plays as it is, rather than ending on "nothing found".
+    var autoPickSubtitleRejects by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var autoPickSubtitlesOptional by remember { mutableStateOf(false) }
     // Transient resolution failures (still-downloading, timeouts, network errors) exclude the
     // stream only for a cooldown — unlike subtitle-probe rejections, which are permanent for
     // the session because file content doesn't change. A TorBox re-download finishes minutes
@@ -1144,8 +1145,9 @@ private fun AppContent(
     // Every persistent header control owns an explicit Down target. The content surfaces own their
     // return focus and vertical row graph, so header traversal does not fall back to geometry.
     val homeContentFocusRequester = remember { FocusRequester() }
-    val railFocusRequester = remember { FocusRequester() }
-    var railFocused by remember { mutableStateOf(false) }
+    val menuFocusRequester = remember { FocusRequester() }
+    var menuFocused by remember { mutableStateOf(false) }
+    var menuArtworkUrl by remember { mutableStateOf<String?>(null) }
     val profilesContentFocusRequester = remember { FocusRequester() }
     val settingsContentFocusRequester = remember { FocusRequester() }
     val cloudManagerFocusRequester = remember { FocusRequester() }
@@ -1153,13 +1155,13 @@ private fun AppContent(
     val streamsContentFocusRequester = remember { FocusRequester() }
     val watchHubContentFocusRequester = remember { FocusRequester() }
     val searchContentFocusRequester = remember { FocusRequester() }
-    val showRail = destination is RootDestination.Home ||
+    val showMenu = destination is RootDestination.Home ||
         destination is RootDestination.Search ||
         destination is RootDestination.Browse ||
         destination is RootDestination.Settings ||
         destination is RootDestination.CloudManager
-    fun focusRail() {
-        runCatching { railFocusRequester.requestFocus() }
+    fun focusMenu() {
+        runCatching { menuFocusRequester.requestFocus() }
     }
     var profilesReturnDestination by remember { mutableStateOf<RootDestination>(RootDestination.Home) }
 
@@ -1211,16 +1213,16 @@ private fun AppContent(
         }
     }
 
-    // Back always means one step out: screen -> side menu -> Home -> leave the app.
+    // Back always means one step out: screen -> menu -> Home -> leave the app.
     BackHandler(
         enabled = when {
             needsStartupProfilePick && destination is RootDestination.Profiles -> false
-            destination is RootDestination.Home -> !railFocused && !homeSplashVisible
+            destination is RootDestination.Home -> !menuFocused && !homeSplashVisible
             else -> true
         },
     ) {
-        if (showRail && routeStack.size <= 1 && !railFocused) {
-            focusRail()
+        if (showMenu && routeStack.size <= 1 && !menuFocused) {
+            focusMenu()
             return@BackHandler
         }
         streamResolutionJob?.cancel()
@@ -1460,7 +1462,7 @@ private fun AppContent(
                         .flatMap { row -> row.posters.take(HomeSplashWarmPostersPerShelf) }
                         .distinctBy { it.id }
                         .mapNotNull { poster ->
-                            preferLargePosterUrl(poster.imageUrl)?.let { url -> poster to url }
+                            cardPosterUrl(poster.imageUrl, posterPixels.width)?.let { url -> poster to url }
                         }
                         .take(HomeSplashWarmMaxPosters)
                     if (warmTargets.isEmpty()) {
@@ -1498,9 +1500,8 @@ private fun AppContent(
                             .take(HomeSplashWarmShelfCount)
                             .mapNotNull { row ->
                                 val poster = row.posters.firstOrNull() ?: return@mapNotNull null
-                                val posterUrl = preferLargePosterUrl(poster.imageUrl)
                                 val url = preferCardBackdropUrl(poster.backdropUrl)
-                                    ?.takeIf { it.isNotBlank() && it != posterUrl }
+                                    ?.takeIf { it.isNotBlank() && it != poster.imageUrl }
                                     ?: return@mapNotNull null
                                 poster to url
                             }
@@ -1663,6 +1664,8 @@ private fun AppContent(
         streamMessage = null
         autoPickFinishedFor = null
         autoPickRejectedIds = emptySet()
+        autoPickSubtitleRejects = emptySet()
+        autoPickSubtitlesOptional = false
         autoPickTransientRejections = emptyMap()
         // Never block Finding on a full manifest re-provision. Re-fetching Meteor/AIO
         // manifests on every Play previously left streamGroups empty until the hard ceiling
@@ -1886,6 +1889,16 @@ private fun AppContent(
         return autoPickRejectedIds + activeTransient
     }
 
+    /** Puts the files turned down for their subtitles back in play. False when there were none. */
+    fun acceptWithoutSubtitles(): Boolean {
+        if (autoPickSubtitlesOptional || autoPickSubtitleRejects.isEmpty()) return false
+        autoPickSubtitlesOptional = true
+        autoPickRejectedIds = autoPickRejectedIds - autoPickSubtitleRejects
+        autoPickFinishedFor = null
+        streamMessage = null
+        return true
+    }
+
     fun rejectAutoPickCandidateTransiently(candidateId: String) {
         autoPickTransientRejections = autoPickTransientRejections +
             (candidateId to android.os.SystemClock.elapsedRealtime())
@@ -1981,7 +1994,7 @@ private fun AppContent(
                                 ).describedBy(graph.digitalReleaseLookup, streams, detailsState),
                             )
                             val rejectAnimePureSrt = isAnimeAutoPlayWait(streams)
-                            if (requireDialogueSubs || rejectAnimePureSrt) {
+                            if ((requireDialogueSubs || rejectAnimePureSrt) && !autoPickSubtitlesOptional) {
                                 val remainingAfter =
                                     (MaxAutoPickResolveAttempts -
                                         (autoPickRejectedIds.size + autoPickTransientRejections.size) - 1)
@@ -2014,12 +2027,14 @@ private fun AppContent(
                                             "hits=${inventory.codecHits} remain=$remainingAfter",
                                     )
                                     streamMessage = if (inventory.confidentNoSoftsubs) {
-                                        "That one had no subtitles. Trying the next best."
+                                        "Looking for one with subtitles."
                                     } else {
                                         "Looking for one with better subtitles."
                                     }
                                     autoPickRejectedIds = autoPickRejectedIds + candidate.id
+                                    autoPickSubtitleRejects = autoPickSubtitleRejects + candidate.id
                                     autoPickFinishedFor = null
+                                    if (autoPickSubtitleRejects.size >= MaxSubtitleRejects) acceptWithoutSubtitles()
                                     return@launch
                                 }
                                 android.util.Log.i(
@@ -2465,7 +2480,7 @@ private fun AppContent(
                     withContext(NonCancellable) {
                         when (val out = resolved) {
                             is AutoPickOutcome.Play -> resolveStreamCandidate(out.candidate, streams)
-                            AutoPickOutcome.NoneAvailable -> {
+                            AutoPickOutcome.NoneAvailable -> if (!acceptWithoutSubtitles()) {
                                 autoPickFinishedFor = streams.id
                                 streamMessage = NoSourceMessage
                             }
@@ -2487,13 +2502,9 @@ private fun AppContent(
                             streamMessage = "The version you watched last is gone. Pick another."
                             replaceCurrent(streams.copy(autoPick = false))
                         }
-                        AutoPickOutcome.NoneAvailable -> {
+                        AutoPickOutcome.NoneAvailable -> if (!acceptWithoutSubtitles()) {
                             autoPickFinishedFor = streams.id
-                            streamMessage = if (detailsState?.availability?.isNotEmpty() == true) {
-                                NoSourceMessage
-                            } else {
-                                NoSourceMessage
-                            }
+                            streamMessage = NoSourceMessage
                         }
                         is AutoPickOutcome.Play -> resolveStreamCandidate(pickOutcome.candidate, streams)
                     }
@@ -2624,7 +2635,8 @@ private fun AppContent(
                     focusMemory = homeFocusMemory,
                     continueWatchingFocusNonce = continueWatchingFocusNonce,
                     loadSpotlight = ::loadSpotlight,
-                    onExitLeft = ::focusRail,
+                    onArtworkChanged = { menuArtworkUrl = it },
+                    onExitUp = ::focusMenu,
                     onPosterSelected = onHomePosterSelected,
                     onContinueWatchingSelected = onContinueWatchingResume,
                     onContinueWatchingLongPress = { continueWatchingMenuPoster = it },
@@ -2636,7 +2648,7 @@ private fun AppContent(
                     search = { query -> graph.searchDataSource.search(query) },
                     onPosterSelected = onHomePosterSelected,
                     contentFocusRequester = searchContentFocusRequester,
-                    onExitLeft = ::focusRail,
+                    onExitUp = ::focusMenu,
                     modifier = Modifier.fillMaxSize(),
                 )
                 RootDestination.CloudManager -> CloudManagerScreen(
@@ -2683,7 +2695,7 @@ private fun AppContent(
                             null,
                         )
                     },
-                    modifier = Modifier.fillMaxSize().padding(start = 32.dp),
+                    modifier = Modifier.fillMaxSize(),
                 )
                 is RootDestination.Browse -> androidx.compose.runtime.key(destination.filter) {
                     val browseState = browseScreenState ?: baseHomeState.forBrowse(destination.filter, libraryWatch)
@@ -2693,7 +2705,7 @@ private fun AppContent(
                             onPosterSelected = onHomePosterSelected,
                             onPosterLongPress = { myListMenuPoster = it },
                             onBrowse = { openRoot(RootDestination.Home) },
-                            onExitLeft = ::focusRail,
+                            onExitUp = ::focusMenu,
                             contentFocusRequester = homeContentFocusRequester,
                             gridState = myListGridState,
                             focusMemory = browseFocusMemory.getValue(destination.filter),
@@ -2706,7 +2718,8 @@ private fun AppContent(
                             rowScrollStates = browseRowScrollStates.getValue(destination.filter),
                             focusMemory = browseFocusMemory.getValue(destination.filter),
                             loadSpotlight = ::loadSpotlight,
-                            onExitLeft = ::focusRail,
+                            onArtworkChanged = { menuArtworkUrl = it },
+                            onExitUp = ::focusMenu,
                             onPosterSelected = onHomePosterSelected,
                             onRetry = { homeReloadNonce++ },
                             modifier = Modifier.fillMaxSize(),
@@ -2790,7 +2803,6 @@ private fun AppContent(
                     },
                     contentFocusRequester = settingsContentFocusRequester,
                     onOpenCloudFiles = { push(RootDestination.CloudManager) },
-                    onExitLeft = ::focusRail,
                     modifier = Modifier.fillMaxSize(),
                 )
                 is RootDestination.Details -> {
@@ -3236,35 +3248,21 @@ private fun AppContent(
             }
             }
             }
-            if (showRail && !(destination == RootDestination.Home && homeSplashVisible)) {
-                NavRail(
+            if (showMenu && !(destination == RootDestination.Home && homeSplashVisible)) {
+                fun entry(label: String, target: RootDestination, icon: ImageVector? = null) =
+                    TopNavItem(label, destination == target, icon) { openRoot(target) }
+                TopNav(
                     items = listOf(
-                        NavRailItem("Search", Icons.Filled.Search, destination == RootDestination.Search) {
-                            openRoot(RootDestination.Search)
-                        },
-                        NavRailItem("Home", Icons.Filled.Home, destination == RootDestination.Home) {
-                            openRoot(RootDestination.Home)
-                        },
-                        NavRailItem(
-                            "Movies",
-                            Icons.Filled.Movie,
-                            destination == RootDestination.Browse(BrowseFilter.MOVIES),
-                        ) { openRoot(RootDestination.Browse(BrowseFilter.MOVIES)) },
-                        NavRailItem(
-                            "Shows",
-                            Icons.Filled.Tv,
-                            destination == RootDestination.Browse(BrowseFilter.TV_SHOWS),
-                        ) { openRoot(RootDestination.Browse(BrowseFilter.TV_SHOWS)) },
-                        NavRailItem(
-                            "My list",
-                            Icons.Filled.Bookmark,
-                            destination == RootDestination.Browse(BrowseFilter.WATCHLIST),
-                        ) { openRoot(RootDestination.Browse(BrowseFilter.WATCHLIST)) },
-                        NavRailItem(
+                        entry("Search", RootDestination.Search, Icons.Rounded.Search),
+                        entry("Home", RootDestination.Home),
+                        entry("Movies", RootDestination.Browse(BrowseFilter.MOVIES)),
+                        entry("Shows", RootDestination.Browse(BrowseFilter.TV_SHOWS)),
+                        entry("My List", RootDestination.Browse(BrowseFilter.WATCHLIST)),
+                        TopNavItem(
                             "Settings",
-                            Icons.Filled.Settings,
                             destination == RootDestination.Settings || destination == RootDestination.CloudManager,
-                            pinnedToBottom = true,
+                            Icons.Rounded.Settings,
+                            inCorner = true,
                         ) { openRoot(RootDestination.Settings) },
                     ),
                     profileInitial = profiles.profiles.find { it.id == profiles.activeProfileId }
@@ -3273,10 +3271,13 @@ private fun AppContent(
                         profilesReturnDestination = navigationRoot
                         openRoot(RootDestination.Profiles)
                     },
-                    expanded = railFocused,
-                    focusRequester = railFocusRequester,
-                    onFocusedChanged = { railFocused = it },
-                    onExitRight = {
+                    artworkUrl = menuArtworkUrl.takeIf {
+                        destination == RootDestination.Home ||
+                            (destination as? RootDestination.Browse)?.filter.let { it != null && it != BrowseFilter.WATCHLIST }
+                    },
+                    focusRequester = menuFocusRequester,
+                    onFocusedChanged = { menuFocused = it },
+                    onExitDown = {
                         val target = when (destination) {
                             RootDestination.Settings -> settingsContentFocusRequester
                             RootDestination.CloudManager -> cloudManagerFocusRequester
@@ -3499,6 +3500,8 @@ private const val MaxHomeRowPosters = 32
 private const val MaxNextUpOrderResolutions = 12
 /** Cap how many debrid resolve attempts auto-pick will burn before surfacing Sources. */
 private const val MaxAutoPickResolveAttempts = 6
+/** Files opened in search of built-in subtitles before settling for online ones. */
+private const val MaxSubtitleRejects = 3
 
 // Resolution failures (still-downloading, timeouts, network errors) exclude a stream only for
 // this long — the failure is infrastructure, not content. Subtitle-probe rejections stay

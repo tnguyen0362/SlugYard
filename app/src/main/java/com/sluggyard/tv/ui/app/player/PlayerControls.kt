@@ -84,6 +84,7 @@ import com.sluggyard.tv.ui.screens.player.PlayerNextEpisodeRules
 import com.sluggyard.tv.ui.screens.player.PlayerUiState
 import com.sluggyard.tv.ui.screens.player.PlayerControlActions
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.ui.unit.sp
 import com.sluggyard.tv.ui.util.languageCodeToName
 import java.text.SimpleDateFormat
@@ -91,6 +92,8 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+
+internal const val PlayAction = "play"
 
 /** Rewrite-owned ten-foot control layer; playback and source-selection mechanics stay below it. */
 @Composable
@@ -102,6 +105,11 @@ fun PlayerControls(
     currentPositionMs: Long = 0L,
     durationMs: Long = 0L,
     bufferedPositionMs: Long = 0L,
+    /** Button the cursor returns to when a sheet opened from here closes. */
+    lastAction: MutableState<String> = remember { mutableStateOf(PlayAction) },
+    menuFocusRequester: FocusRequester = remember { FocusRequester() },
+    /** The Skip button, while it is on screen: it sits between the bar and the top row. */
+    skipFocusRequester: FocusRequester? = null,
 ) {
     val backFocusRequester = remember { FocusRequester() }
     val scrubberFocusRequester = remember { FocusRequester() }
@@ -142,7 +150,7 @@ fun PlayerControls(
                 Brush.verticalGradient(
                     0f to SlugYardPalette.Canvas.copy(alpha = .72f),
                     0.28f to Color.Transparent,
-                    0.58f to Color.Transparent,
+                    0.72f to Color.Transparent,
                     1f to SlugYardPalette.Canvas.copy(alpha = .94f),
                 ),
             )
@@ -277,10 +285,16 @@ fun PlayerControls(
                     actions.onPlayPause()
                 },
                 focusRequester = scrubberFocusRequester,
-                upFocusRequester = backFocusRequester,
+                upFocusRequester = skipFocusRequester ?: backFocusRequester,
                 downFocusRequester = playPauseFocusRequester,
                 modifier = Modifier.fillMaxWidth(),
             )
+            fun opens(name: String, open: () -> Unit): () -> Unit = {
+                lastAction.value = name
+                open()
+            }
+            fun entry(name: String): Modifier =
+                if (lastAction.value == name) Modifier.focusRequester(playPauseFocusRequester) else Modifier
             // Every control is a labelled button that also shows its current value. The row
             // scrolls, so long track names never push a control off screen.
             Row(
@@ -296,19 +310,19 @@ fun PlayerControls(
                     label = if (state.isPlaying) "Pause" else "Play",
                     onClick = actions.onPlayPause,
                     upFocusRequester = scrubberFocusRequester,
-                    modifier = Modifier.focusRequester(playPauseFocusRequester),
+                    modifier = entry(PlayAction).focusRequester(menuFocusRequester),
                 )
-                PlayerAction(Icons.Filled.Subtitles, selectedSubtitleLabel, actions.onSubtitles, scrubberFocusRequester, "Subtitles: $selectedSubtitleLabel")
-                PlayerAction(Icons.Filled.Audiotrack, selectedAudioLabel, actions.onAudio, scrubberFocusRequester, "Audio: $selectedAudioLabel")
+                PlayerAction(Icons.Filled.Subtitles, selectedSubtitleLabel, opens("subtitles", actions.onSubtitles), scrubberFocusRequester, "Subtitles: $selectedSubtitleLabel", entry("subtitles"))
+                PlayerAction(Icons.Filled.Audiotrack, selectedAudioLabel, opens("audio", actions.onAudio), scrubberFocusRequester, "Audio: $selectedAudioLabel", entry("audio"))
                 if (hasEpisodes) {
-                    PlayerAction(Icons.AutoMirrored.Filled.PlaylistPlay, "Episodes", actions.onEpisodes, scrubberFocusRequester)
+                    PlayerAction(Icons.AutoMirrored.Filled.PlaylistPlay, "Episodes", opens("episodes", actions.onEpisodes), scrubberFocusRequester, modifier = entry("episodes"))
                 }
-                PlayerAction(Icons.Filled.SwapHoriz, "Versions", actions.onSources, scrubberFocusRequester)
+                PlayerAction(Icons.Filled.SwapHoriz, "Versions", opens("versions", actions.onSources), scrubberFocusRequester, modifier = entry("versions"))
                 val pictureLabel = stringResource(state.aspectMode.labelResId)
                 PlayerAction(Icons.Filled.AspectRatio, pictureLabel, actions.onToggleAspectRatio, scrubberFocusRequester, "Picture size: $pictureLabel")
                 val speedLabel = "${state.playbackSpeed.toString().removeSuffix(".0")}×"
-                PlayerAction(Icons.Filled.Speed, speedLabel, actions.onSpeed, scrubberFocusRequester, "Speed: $speedLabel")
-                PlayerAction(Icons.Filled.Replay, "Start over", actions.onStartOver, scrubberFocusRequester)
+                PlayerAction(Icons.Filled.Speed, speedLabel, opens("speed", actions.onSpeed), scrubberFocusRequester, "Speed: $speedLabel", entry("speed"))
+                PlayerAction(Icons.Filled.Replay, "Restart", actions.onStartOver, scrubberFocusRequester)
             }
         }
     }
@@ -334,7 +348,7 @@ private fun PlayerAction(
             .background(if (focused) SlugYardPalette.FocusRing else Color.Transparent)
             .clickable(interactionSource = interactions, indication = null, onClick = onClick)
             .semantics { contentDescription = description; role = Role.Button }
-            .padding(horizontal = 13.dp),
+            .padding(horizontal = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {

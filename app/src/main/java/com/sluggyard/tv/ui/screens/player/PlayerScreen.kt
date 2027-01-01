@@ -417,6 +417,8 @@ fun PlayerScreen(
         }
     }
 
+    LaunchedEffect(isExternalSecondaryOpen) { viewModel.setHostSheetOpen(isExternalSecondaryOpen) }
+
     // Request focus for key events when controls visibility or panel state changes
     LaunchedEffect(
         uiState.showControls,
@@ -486,6 +488,11 @@ fun PlayerScreen(
             .focusRequester(containerFocusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
+                // Moving around the menu keeps it open. It used to close under the viewer's finger,
+                // and the press meant for a button paused the video instead.
+                if (uiState.showControls && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                    viewModel.scheduleHideControls()
+                }
                 if (
                     keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BACK ||
                     keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_ESCAPE
@@ -711,6 +718,13 @@ fun PlayerScreen(
                 } else false
             }
     ) {
+        // Subtitles step above the controls, and above the title text while paused.
+        val subtitleLift = when {
+            uiState.postPlayMode != null -> SUBTITLE_LIFT_OVER_PROMPT
+            !uiState.showControls || uiState.showLoadingOverlay -> null
+            uiState.isPlaying -> SUBTITLE_LIFT_OVER_CONTROLS
+            else -> SUBTITLE_LIFT_WHILE_PAUSED
+        }
         // Video Player
         if (uiState.internalPlayerEngine == InternalPlayerEngine.MVP_PLAYER) {
             MpvPlayerSurface(
@@ -719,6 +733,7 @@ fun PlayerScreen(
                 isBuffering = uiState.isBuffering,
                 aspectMode = uiState.aspectMode,
                 subtitleStyle = uiState.subtitleStyle,
+                subtitleLift = subtitleLift,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -731,6 +746,9 @@ fun PlayerScreen(
                     useLibass = uiState.shouldRenderLibassOverlay(),
                     libassRenderType = uiState.libassRenderType,
                     subtitleStyle = uiState.subtitleStyle,
+                    subtitleLift = subtitleLift,
+                    // Changing subtitles is pointless if the sheet covers them.
+                    sheetOpen = uiState.showSubtitleOverlay || uiState.showSubtitleStylePanel,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -1139,6 +1157,7 @@ private fun MpvPlayerSurface(
     isBuffering: Boolean,
     aspectMode: AspectMode,
     subtitleStyle: SubtitleStyleSettings,
+    subtitleLift: Float?,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1180,8 +1199,8 @@ private fun MpvPlayerSurface(
         mpvView.applyAspectMode(aspectMode)
     }
 
-    LaunchedEffect(mpvView, subtitleStyle) {
-        mpvView.applySubtitleStyle(subtitleStyle)
+    LaunchedEffect(mpvView, subtitleStyle, subtitleLift) {
+        mpvView.applySubtitleStyle(subtitleStyle, subtitleLift)
     }
 }
 
@@ -1194,6 +1213,8 @@ private fun ExoPlayerSurface(
     useLibass: Boolean,
     libassRenderType: LibassRenderType,
     subtitleStyle: SubtitleStyleSettings,
+    subtitleLift: Float?,
+    sheetOpen: Boolean,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1286,8 +1307,8 @@ private fun ExoPlayerSurface(
         )
     }
 
-    LaunchedEffect(playerView, subtitleStyle) {
-        playerView.applySubtitleStyleIfNeeded(subtitleStyle)
+    LaunchedEffect(playerView, subtitleStyle, subtitleLift, sheetOpen) {
+        playerView.applySubtitleStyleIfNeeded(subtitleStyle, subtitleLift, sheetOpen)
     }
 }
 
@@ -1307,11 +1328,18 @@ private fun PlayerView.applyExoAspectMode(mode: AspectMode) {
 /** Normal TV resting inset at 0% subtitle position (~5% of view height). */
 private const val SUBTITLE_BOTTOM_PADDING_AT_ZERO = 0.05f
 
-private fun PlayerView.applySubtitleStyleIfNeeded(subtitleStyle: SubtitleStyleSettings) {
-    if (getTag(R.id.player_view_subtitle_style_tag) == subtitleStyle) {
+/** Share of the screen kept free on each side: TVs cut off the outer edge of the picture. */
+private const val SUBTITLE_SIDE_MARGIN = 0.1f
+internal const val SUBTITLE_LIFT_OVER_PROMPT = 0.18f
+internal const val SUBTITLE_LIFT_OVER_CONTROLS = 0.26f
+internal const val SUBTITLE_LIFT_WHILE_PAUSED = 0.76f
+
+private fun PlayerView.applySubtitleStyleIfNeeded(subtitleStyle: SubtitleStyleSettings, lift: Float?, sheetOpen: Boolean) {
+    val applied = Triple(subtitleStyle, lift, sheetOpen)
+    if (getTag(R.id.player_view_subtitle_style_tag) == applied) {
         return
     }
-    setTag(R.id.player_view_subtitle_style_tag, subtitleStyle)
+    setTag(R.id.player_view_subtitle_style_tag, applied)
     subtitleView?.apply {
         val baseFontSize = 24f
         val scaledFontSize = baseFontSize * (subtitleStyle.size / 100f)
@@ -1349,8 +1377,11 @@ private fun PlayerView.applySubtitleStyleIfNeeded(subtitleStyle: SubtitleStyleSe
         val bottomPaddingFraction =
             (SUBTITLE_BOTTOM_PADDING_AT_ZERO + subtitleStyle.verticalOffset / 100f)
                 .coerceIn(0f, 0.55f)
+                .coerceAtLeast(lift ?: 0f)
         setBottomPaddingFraction(bottomPaddingFraction)
-        setPadding(paddingLeft, paddingTop, paddingRight, 0)
+        val side = (resources.displayMetrics.widthPixels * SUBTITLE_SIDE_MARGIN).toInt()
+        val sheet = (resources.displayMetrics.density * 460).toInt()
+        setPadding(if (sheetOpen) side / 2 else side, paddingTop, if (sheetOpen) sheet else side, 0)
     }
 }
 
