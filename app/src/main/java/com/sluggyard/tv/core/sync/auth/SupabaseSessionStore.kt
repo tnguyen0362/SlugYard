@@ -24,6 +24,11 @@ interface SupabaseSessionStore {
     suspend fun write(session: SupabaseSession)
 
     suspend fun clear()
+
+    /** Key of the account's credential vault; null until this device has signed in with a password. */
+    suspend fun readVaultKey(userId: String): ByteArray? = null
+
+    suspend fun writeVaultKey(userId: String, key: ByteArray) = Unit
 }
 
 interface SupabaseSessionCipher {
@@ -32,6 +37,7 @@ interface SupabaseSessionCipher {
     fun decrypt(blob: String): String?
 }
 
+private val VAULT_KEY = stringPreferencesKey("slugyard_credential_vault_v1")
 internal val SUPABASE_SESSION_KEY = stringPreferencesKey("slugyard_supabase_session_v1")
 
 class DataStoreSupabaseSessionStore(
@@ -64,8 +70,25 @@ class DataStoreSupabaseSessionStore(
     override suspend fun clear() {
         withContext(Dispatchers.IO) {
             mutex.withLock {
-                dataStore.edit { preferences -> preferences.remove(SUPABASE_SESSION_KEY) }
+                dataStore.edit { preferences ->
+                    preferences.remove(SUPABASE_SESSION_KEY)
+                    preferences.remove(VAULT_KEY)
+                }
             }
+        }
+    }
+
+    override suspend fun readVaultKey(userId: String): ByteArray? = withContext(Dispatchers.IO) {
+        val stored = dataStore.data.first()[VAULT_KEY]?.let(cipher::decrypt) ?: return@withContext null
+        // Bound to the account it was made for.
+        stored.removePrefix("$userId|").takeIf { it != stored }
+            ?.let { runCatching { Base64.decode(it, Base64.NO_WRAP) }.getOrNull() }
+    }
+
+    override suspend fun writeVaultKey(userId: String, key: ByteArray) {
+        withContext(Dispatchers.IO) {
+            val blob = cipher.encrypt("$userId|" + Base64.encodeToString(key, Base64.NO_WRAP))
+            dataStore.edit { preferences -> preferences[VAULT_KEY] = blob }
         }
     }
 }

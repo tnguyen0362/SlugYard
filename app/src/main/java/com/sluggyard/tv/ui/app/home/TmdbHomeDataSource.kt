@@ -7,6 +7,8 @@ import com.sluggyard.tv.data.remote.api.TmdbDiscoverResult
 import com.sluggyard.tv.domain.model.TmdbSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.time.ZoneOffset
 
 /**
  * Curated TMDB genre/theme rails for rewrite Home.
@@ -19,7 +21,7 @@ class TmdbHomeDataSource(
     private val tmdbSettings: suspend () -> TmdbSettings,
     private val metadataAddonId: suspend () -> String?,
 ) {
-    suspend fun catalogRequests(): List<CatalogRequest> {
+    suspend fun catalogRequests(hideUnreleased: Boolean = true): List<CatalogRequest> {
         val settings = tmdbSettings()
         if (!settings.enabled || !settings.modernHomeEnabled) return emptyList()
         if (BuildConfig.TMDB_API_KEY.isBlank()) return emptyList()
@@ -33,6 +35,7 @@ class TmdbHomeDataSource(
                 contentType = rail.contentType,
                 language = language,
                 addonId = addonId,
+                hideUnreleased = hideUnreleased,
             )
         }
     }
@@ -44,11 +47,13 @@ class TmdbHomeDataSource(
         contentType: String,
         language: String,
         addonId: String?,
+        hideUnreleased: Boolean,
     ): CatalogRequest = CatalogRequest(
         key = HomeCatalogKey(addonId = TmdbHomeAddonId, catalogId = catalogId),
         title = title,
         load = {
             withContext(Dispatchers.IO) {
+                val today = LocalDate.now(ZoneOffset.UTC).toString().takeIf { hideUnreleased }
                 val results = runCatching {
                     when (contentType) {
                         "series" -> tmdbApi.discoverTv(
@@ -57,8 +62,18 @@ class TmdbHomeDataSource(
                             page = 1,
                             sortBy = "popularity.desc",
                             withGenres = genreId.toString(),
+                            firstAirDateLte = today,
                         ).body()?.results
-                        else -> tmdbApi.discoverMovies(
+                        // Digital, physical or TV release already out, not just in cinemas.
+                        else -> if (today != null) tmdbApi.discoverReleasedMovies(
+                            apiKey = BuildConfig.TMDB_API_KEY,
+                            language = language,
+                            sortBy = "popularity.desc",
+                            withGenres = genreId.toString(),
+                            region = ReleaseRegion,
+                            releaseTypes = HomeReleaseTypes,
+                            releasedBy = today,
+                        ).body()?.results else tmdbApi.discoverMovies(
                             apiKey = BuildConfig.TMDB_API_KEY,
                             language = language,
                             page = 1,
@@ -96,6 +111,8 @@ private val CuratedGenreRails = listOf(
 
 internal const val TmdbHomeAddonId = "tmdb"
 private const val MaxTmdbRailItems = 24
+private const val ReleaseRegion = "US"
+private const val HomeReleaseTypes = "4|5|6"
 private const val ImageBase = "https://image.tmdb.org/t/p/"
 
 /**

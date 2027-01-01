@@ -50,10 +50,10 @@ private fun FrameRateMatchingMode.label(): String = when (this) {
 
 @Composable
 internal fun DisplaySettings(facade: SettingsFacade, player: PlayerSettings, scope: CoroutineScope) {
-    SettingsGroup("Display matching") {
+    SettingsGroup("TV picture") {
         CycleRow("Frame-rate matching", player.frameRateMatchingMode.label(), FrameRateMatchingMode.entries.map { it.label() }) { value -> scope.launch { facade.setFrameRateMatchingMode(FrameRateMatchingMode.entries.first { it.label() == value }) } }
-        ToggleRow("Resolution matching", "Match the display to the source resolution when supported.", player.resolutionMatchingEnabled) { scope.launch { facade.setResolutionMatchingEnabled(it) } }
-        CycleRow("Resize mode", resizeModeLabel(player.resizeMode), listOf("Fit", "Fill", "Stretch", "Center", "Automatic")) { value -> scope.launch { facade.setResizeMode(listOf(0, 1, 2, 3, 4)[listOf("Fit", "Fill", "Stretch", "Center", "Automatic").indexOf(value)]) } }
+        ToggleRow("Resolution matching", "Switches the TV to the video's own resolution when it can.", player.resolutionMatchingEnabled) { scope.launch { facade.setResolutionMatchingEnabled(it) } }
+        CycleRow("Picture size", resizeModeLabel(player.resizeMode), listOf("Fit", "Fill", "Stretch", "Center", "Automatic")) { value -> scope.launch { facade.setResizeMode(listOf(0, 1, 2, 3, 4)[listOf("Fit", "Fill", "Stretch", "Center", "Automatic").indexOf(value)]) } }
     }
 }
 
@@ -61,13 +61,13 @@ internal fun DisplaySettings(facade: SettingsFacade, player: PlayerSettings, sco
 internal fun SubtitleSettings(facade: SettingsFacade, player: PlayerSettings, scope: CoroutineScope) {
     val style = player.subtitleStyle
     val languages = AVAILABLE_SUBTITLE_LANGUAGES.map { it.code }
-    SettingsGroup("Subtitle selection") {
-        CycleRow("Preferred language", style.preferredLanguage, languages, valueLabel = ::languageOptionLabel) { scope.launch { facade.setSubtitlePreferredLanguage(it) } }
-        CycleRow("Secondary language", style.secondaryPreferredLanguage ?: "None", listOf("None") + languages, valueLabel = ::languageOptionLabel) { value -> scope.launch { facade.setSubtitleSecondaryLanguage(value.takeUnless { it == "None" }) } }
-        ToggleRow("Use forced subtitles", "Prefer forced subtitle tracks when available.", style.useForcedSubtitles) { scope.launch { facade.setUseForcedSubtitles(it) } }
-        ToggleRow("Preferred languages only", "Hide subtitle tracks outside your selected languages.", style.showOnlyPreferredLanguages) { scope.launch { facade.setSubtitleShowOnlyPreferredLanguages(it) } }
+    SettingsGroup("Subtitles") {
+        CycleRow("Subtitle language", style.preferredLanguage, languages, valueLabel = ::languageOptionLabel) { scope.launch { facade.setSubtitlePreferredLanguage(it) } }
+        CycleRow("Backup subtitle language", style.secondaryPreferredLanguage ?: "None", listOf("None") + languages, valueLabel = ::languageOptionLabel) { value -> scope.launch { facade.setSubtitleSecondaryLanguage(value.takeUnless { it == "None" }) } }
+        ToggleRow("Only translate foreign scenes", "Shows subtitles just for lines in another language, when the video has them.", style.useForcedSubtitles) { scope.launch { facade.setUseForcedSubtitles(it) } }
+        ToggleRow("Hide other languages", "Lists only your chosen subtitle languages while watching.", style.showOnlyPreferredLanguages) { scope.launch { facade.setSubtitleShowOnlyPreferredLanguages(it) } }
     }
-    SettingsGroup("Subtitle appearance") {
+    SettingsGroup("Subtitle style") {
         CycleRow("Size", "${style.size}%", listOf(80, 100, 120, 140, 160, 180).map { "$it%" }) { value -> scope.launch { facade.setSubtitleSize(value.removeSuffix("%").toInt()) } }
         CycleRow("Position", "${style.verticalOffset}%", listOf(-10, 0, 5, 15, 25, 40).map { "$it%" }) { value -> scope.launch { facade.setSubtitleVerticalOffset(value.removeSuffix("%").toInt()) } }
         CycleRow(
@@ -77,8 +77,8 @@ internal fun SubtitleSettings(facade: SettingsFacade, player: PlayerSettings, sc
         ) { value ->
             scope.launch { facade.setSubtitleTextColor(subtitleColorArgb(value)) }
         }
-        ToggleRow("Bold text", "Increase subtitle weight for distance viewing.", style.bold) { scope.launch { facade.setSubtitleBold(it) } }
-        ToggleRow("Outline", "Draw a readable edge around subtitle glyphs.", style.outlineEnabled) { scope.launch { facade.setSubtitleOutlineEnabled(it) } }
+        ToggleRow("Bold text", "Easier to read from the couch.", style.bold) { scope.launch { facade.setSubtitleBold(it) } }
+        ToggleRow("Outline", "A dark edge so text stays readable on bright scenes.", style.outlineEnabled) { scope.launch { facade.setSubtitleOutlineEnabled(it) } }
         CycleRow("Outline width", "${style.outlineWidth}px", (1..5).map { "${it}px" }) { value -> scope.launch { facade.setSubtitleOutlineWidth(value.removeSuffix("px").toInt()) } }
     }
 }
@@ -101,11 +101,18 @@ private fun subtitleColorArgb(label: String): Int = when (label) {
 }
 
 @Composable
-internal fun AudioSettings(facade: SettingsFacade, player: PlayerSettings, scope: CoroutineScope) {
-    SettingsGroup("Audio selection") {
-        CycleRow("Preferred language", player.preferredAudioLanguage, listOf(AudioLanguageOption.DEVICE, AudioLanguageOption.DEFAULT, AudioLanguageOption.ORIGINAL) + AVAILABLE_SUBTITLE_LANGUAGES.map { it.code }, valueLabel = ::languageOptionLabel) { scope.launch { facade.setPreferredAudioLanguage(it) } }
+internal fun AudioLanguageSettings(facade: SettingsFacade, player: PlayerSettings, scope: CoroutineScope) {
+    SettingsGroup("Audio") {
+        CycleRow("Audio language", player.preferredAudioLanguage, listOf(AudioLanguageOption.DEVICE, AudioLanguageOption.DEFAULT, AudioLanguageOption.ORIGINAL) + AVAILABLE_SUBTITLE_LANGUAGES.map { it.code }, valueLabel = ::languageOptionLabel) { scope.launch { facade.setPreferredAudioLanguage(it) } }
+        CycleRow("Backup audio language", player.secondaryPreferredAudioLanguage ?: "None", listOf("None", AudioLanguageOption.DEVICE, AudioLanguageOption.ORIGINAL) + AVAILABLE_SUBTITLE_LANGUAGES.map { it.code }, valueLabel = ::languageOptionLabel) { value -> scope.launch { facade.setSecondaryPreferredAudioLanguage(value.takeUnless { it == "None" }) } }
+    }
+}
+
+@Composable
+internal fun AudioOutputSettings(facade: SettingsFacade, player: PlayerSettings, scope: CoroutineScope) {
+    SettingsGroup("Sound") {
         CycleRow(
-            "Audio layout",
+            "Preferred sound",
             preferredAudioLayoutLabel(player.preferredAudioLayout),
             PreferredAudioLayout.entries.map { preferredAudioLayoutLabel(it) },
         ) { value ->
@@ -115,14 +122,13 @@ internal fun AudioSettings(facade: SettingsFacade, player: PlayerSettings, scope
                 )
             }
         }
-        CycleRow("Secondary language", player.secondaryPreferredAudioLanguage ?: "None", listOf("None", AudioLanguageOption.DEVICE, AudioLanguageOption.ORIGINAL) + AVAILABLE_SUBTITLE_LANGUAGES.map { it.code }, valueLabel = ::languageOptionLabel) { value -> scope.launch { facade.setSecondaryPreferredAudioLanguage(value.takeUnless { it == "None" }) } }
-        ToggleRow("Downmix", "Convert multichannel audio to the selected output layout.", player.downmixEnabled) { scope.launch { facade.setDownmixEnabled(it) } }
+        ToggleRow("Downmix surround", "Folds surround sound into the speakers chosen below.", player.downmixEnabled) { scope.launch { facade.setDownmixEnabled(it) } }
         CycleRow("Output channels", player.audioOutputChannels.displayLabel, AudioOutputChannels.entries.map { it.displayLabel }) { value -> scope.launch { facade.setAudioOutputChannels(AudioOutputChannels.entries.first { it.displayLabel == value }) } }
-        ToggleRow("Preserve original mix", "Keep the original channel balance while downmixing.", player.maintainOriginalAudioOnDownmix) { scope.launch { facade.setMaintainOriginalAudioOnDownmix(it) } }
+        ToggleRow("Preserve original mix", "Keeps voices and effects at their original balance when downmixing.", player.maintainOriginalAudioOnDownmix) { scope.launch { facade.setMaintainOriginalAudioOnDownmix(it) } }
     }
-    SettingsGroup("Device output") {
-        ToggleRow("Tunneling", "Allow the device to use its hardware audio path.", player.tunnelingEnabled) { scope.launch { facade.setTunnelingEnabled(it) } }
-        ToggleRow("Optical passthrough", "Preserve encoded audio for optical output devices.", player.forceOpticalPassthrough) { scope.launch { facade.setForceOpticalPassthrough(it) } }
+    SettingsGroup("Advanced sound") {
+        ToggleRow("Tunneling", "Sends video and sound straight to the hardware. Turn off if sound drops out.", player.tunnelingEnabled) { scope.launch { facade.setTunnelingEnabled(it) } }
+        ToggleRow("Optical passthrough", "For receivers and soundbars connected with an optical cable.", player.forceOpticalPassthrough) { scope.launch { facade.setForceOpticalPassthrough(it) } }
     }
 }
 

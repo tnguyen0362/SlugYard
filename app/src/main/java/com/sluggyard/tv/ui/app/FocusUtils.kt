@@ -1,9 +1,22 @@
 package com.sluggyard.tv.ui.app
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * A plain `requestFocus()` silently no-ops if the target hasn't been placed by the LazyColumn/
@@ -47,4 +60,53 @@ fun Modifier.horizontalFocusBounds(
         if (lockLeft) left = FocusRequester.Cancel
         if (lockRight) right = FocusRequester.Cancel
     }
+}
+
+/**
+ * OK taps, holding OK (or Menu) opens options. D-pad center does not reliably produce a long click
+ * through clickable(), so the hold is timed here and the trailing key-up is swallowed.
+ */
+fun Modifier.selectOrHold(onSelect: () -> Unit, onHold: () -> Unit): Modifier = composed {
+    val scope = rememberCoroutineScope()
+    val currentSelect by rememberUpdatedState(onSelect)
+    val currentHold by rememberUpdatedState(onHold)
+    val hold = remember { HoldState() }
+    onPreviewKeyEvent { event ->
+        val isSelect = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
+        when {
+            event.key == Key.Menu && event.type == KeyEventType.KeyDown -> {
+                currentHold()
+                true
+            }
+            !isSelect -> false
+            event.type == KeyEventType.KeyDown -> {
+                // Only the first key-down of a press counts. The key-up of a press that opened a
+                // dialog lands in that dialog, so a leftover job must not block the next press.
+                if (event.nativeKeyEvent.repeatCount == 0) {
+                    hold.job?.cancel()
+                    hold.fired = false
+                    hold.job = scope.launch {
+                        delay(650)
+                        hold.fired = true
+                        currentHold()
+                    }
+                }
+                true
+            }
+            event.type == KeyEventType.KeyUp -> {
+                // A key-up without our key-down belongs to the screen that was here before.
+                val pressedHere = hold.job != null
+                hold.job?.cancel()
+                hold.job = null
+                if (pressedHere && !hold.fired) currentSelect()
+                true
+            }
+            else -> false
+        }
+    }
+}
+
+private class HoldState {
+    var job: Job? = null
+    var fired = false
 }

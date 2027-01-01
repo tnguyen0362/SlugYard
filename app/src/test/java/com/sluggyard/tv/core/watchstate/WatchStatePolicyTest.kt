@@ -11,9 +11,12 @@ class WatchStatePolicyTest {
     fun `two and ninety-eight percent are the inclusive global boundaries`() {
         assertFalse(WatchStatePolicy.isStartedButIncomplete(0.019))
         assertTrue(WatchStatePolicy.isStartedButIncomplete(0.02))
-        assertTrue(WatchStatePolicy.isStartedButIncomplete(0.979))
-        assertFalse(WatchStatePolicy.isStartedButIncomplete(0.98))
-        assertTrue(WatchStatePolicy.isCompleted(0.98))
+        assertTrue(WatchStatePolicy.isStartedButIncomplete(0.949))
+        assertFalse(WatchStatePolicy.isStartedButIncomplete(0.95))
+        assertTrue(WatchStatePolicy.isCompleted(0.95))
+        // 24 min episode at 92%: two minutes of credits left. 2 h film at 92%: ten minutes left.
+        assertTrue(WatchStatePolicy.isCompleted(0.92, durationMs = 24 * 60_000L))
+        assertFalse(WatchStatePolicy.isCompleted(0.92, durationMs = 120 * 60_000L))
     }
 
     @Test

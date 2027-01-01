@@ -1,18 +1,20 @@
 package com.sluggyard.tv.ui.app
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,9 +26,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,8 +46,8 @@ enum class ButtonStyle {
 }
 
 /**
- * Shared TV button chrome for rewrite surfaces (settings, search, dialogs, streams).
- * Soft-rect streaming shape with white focus ring and gold primary fill on focus when Primary.
+ * The one button used across the app. Resting buttons are quiet; the focused one turns solid
+ * white. [selected] marks a toggled-on state without competing with focus.
  */
 @Composable
 fun TvButton(
@@ -53,42 +58,39 @@ fun TvButton(
     enabled: Boolean = true,
     fillMaxWidth: Boolean = false,
     focusRequester: FocusRequester? = null,
+    icon: ImageVector? = null,
+    selected: Boolean = false,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val shape = RoundedCornerShape(SlugYardTvMetrics.ButtonCornerRadius)
+    val scale by animateFloatAsState(
+        if (focused && enabled) 1.05f else 1f,
+        spring(dampingRatio = 0.75f, stiffness = 600f),
+        label = "button",
+    )
     val container = when {
-        !enabled -> SlugYardPalette.Surface.copy(alpha = 0.55f)
-        style == ButtonStyle.Primary && focused -> SlugYardPalette.Accent
-        style == ButtonStyle.Primary -> SlugYardPalette.OnCanvas
-        style == ButtonStyle.Secondary && focused -> Color.White
-        style == ButtonStyle.Secondary -> Color.Transparent
-        style == ButtonStyle.Ghost && focused -> SlugYardPalette.SurfaceElevated
-        else -> Color.Transparent
+        focused && enabled -> SlugYardPalette.FocusRing
+        style == ButtonStyle.Ghost && !selected -> Color.Transparent
+        else -> SlugYardPalette.Control
     }
     val contentColor = when {
         !enabled -> SlugYardPalette.OnCanvasMuted.copy(alpha = 0.55f)
-        style == ButtonStyle.Primary && focused -> Color(0xFF141414)
-        style == ButtonStyle.Primary -> SlugYardPalette.Canvas
-        style == ButtonStyle.Secondary && focused -> Color(0xFF141414)
-        focused -> SlugYardPalette.OnCanvas
+        focused -> SlugYardPalette.OnFocus
         else -> SlugYardPalette.OnCanvas
     }
-    val borderColor = when {
-        focused -> SlugYardPalette.FocusRing
-        style == ButtonStyle.Secondary -> SlugYardPalette.OnCanvasMuted.copy(alpha = 0.55f)
-        style == ButtonStyle.Ghost -> Color.Transparent
-        else -> Color.Transparent
-    }
 
-    Box(
+    Row(
         modifier = modifier
             .then(if (fillMaxWidth) Modifier.fillMaxWidth() else Modifier)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .defaultMinSize(minHeight = 44.dp)
+            .height(44.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(shape)
             .background(container, shape)
-            .border(SlugYardTvMetrics.FocusRingWidth, borderColor, shape)
             .clickable(
                 enabled = enabled,
                 interactionSource = interaction,
@@ -98,13 +100,18 @@ fun TvButton(
             .semantics {
                 contentDescription = label
                 role = Role.Button
+                this.selected = selected
             }
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        contentAlignment = Alignment.Center,
+            .padding(horizontal = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        icon?.let {
+            Icon(it, contentDescription = null, tint = contentColor, modifier = Modifier.size(20.dp))
+        }
         Text(
             text = label,
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             color = contentColor,
             maxLines = 1,

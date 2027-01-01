@@ -13,7 +13,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 data class HomeSettings(
-    val hideUnreleased: Boolean = false,
+    val hideUnreleased: Boolean = true,
     val excludedCatalogKeys: Set<String> = emptySet(),
     val catalogOrderKeys: List<String> = emptyList(),
 ) {
@@ -75,14 +75,16 @@ object HomeSettingsCodec {
     fun decode(raw: String): HomeSettings = decodeOrNull(raw) ?: HomeSettings()
     fun decodeOrNull(raw: String): HomeSettings? = runCatching {
         json.decodeFromString<StoredHomeSettings>(raw).let {
-            HomeSettings(it.hideUnreleased, it.excludedCatalogKeys.toSet(), it.catalogOrderKeys)
+            HomeSettings(it.hideUnreleasedTitles, it.excludedCatalogKeys.toSet(), it.catalogOrderKeys)
         }
     }.getOrNull()
 }
 
 @Serializable
 private data class StoredHomeSettings(
-    val hideUnreleased: Boolean = false,
+    // Renamed from "hideUnreleased": older builds wrote its off default next to unrelated changes,
+    // so a stored false was not a choice. Everyone starts from the new on default once.
+    val hideUnreleasedTitles: Boolean = true,
     val excludedCatalogKeys: List<String> = emptyList(),
     val catalogOrderKeys: List<String> = emptyList(),
 )

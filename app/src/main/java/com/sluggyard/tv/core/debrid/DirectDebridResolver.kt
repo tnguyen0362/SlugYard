@@ -33,7 +33,8 @@ class DirectDebridResolver @Inject constructor(
     suspend fun resolve(
         stream: Stream,
         season: Int?,
-        episode: Int?
+        episode: Int?,
+        bypassCache: Boolean = false
     ): DirectDebridResolveResult {
         if (!shouldResolveToPlayableStream(stream)) {
             return DirectDebridResolveResult.Stale
@@ -42,8 +43,27 @@ class DirectDebridResolver @Inject constructor(
         if (cacheKey == null) {
             return resolveUncached(stream, season, episode)
         }
-        getCachedResult(cacheKey)?.let {
-            return it
+        if (!bypassCache) {
+            getCachedResult(cacheKey)?.let {
+                return it
+            }
+        }
+
+        // Cache-bypass callers (mid-playback relink) must not join an in-flight resolve either:
+        // it may have started before the link died and would hand back the same dead URL.
+        // Run independently — the relink path is rare, so the lost dedup does not matter —
+        // but still publish the fresh result so the dead URL is evicted from the cache.
+        if (bypassCache) {
+            val result = resolveUncached(stream, season, episode)
+            if (result is DirectDebridResolveResult.Success) {
+                mutex.withLock {
+                    resolvedCache[cacheKey] = CachedDirectDebridResolve(
+                        result = result,
+                        cachedAtMs = System.currentTimeMillis()
+                    )
+                }
+            }
+            return result
         }
 
         var ownsResolve = false
@@ -97,6 +117,94 @@ class DirectDebridResolver @Inject constructor(
         if (!shouldResolveToPlayableStream(stream)) return null
         val cacheKey = stream.directDebridResolveCacheKey(season, episode) ?: return null
         return getCachedResult(cacheKey)?.let { result -> stream.withResolvedDebridUrl(result) }
+    }
+
+    /**
+     * Mint a fresh playable URL for a debrid-backed stream that is already playing or
+     * was just playing, after its link died mid-playback (HTTP 401/403/404/410).
+     *
+     * Debrid signed URLs expire independently of this resolver's 15-minute result
+     * cache, so the lookup always bypasses the cache and hits the provider API for
+     * a freshly signed link. Cheap when the torrent is still cached server-side;
+     * fails fast (NotCached/Stale) when the provider has evicted it, in which case
+     * the caller should surface the original error rather than loop.
+     */
+    suspend fun relinkPlaybackStream(
+        infoHash: String,
+        fileIdx: Int?,
+        filename: String?,
+        season: Int?,
+        episode: Int?,
+        trackers: List<String>,
+    ): DirectDebridResolveResult {
+        val settings = dataStore.settings.first()
+        val providerId = settings.activeResolverProviderId ?: return DirectDebridResolveResult.MissingApiKey
+        if (settings.apiKeyFor(providerId).isBlank()) return DirectDebridResolveResult.MissingApiKey
+        // Callers pass trackers in mixed shapes: navigation args arrive prefix-stripped while
+        // stream.sources keeps raw entries that can carry a "tracker:" prefix — and non-tracker
+        // entries (dht:/peer:) that must never become magnet tr= params. Keep only real tracker
+        // URLs, prefix-stripped exactly once.
+        val normalizedTrackers = trackers
+            .map { it.removePrefix("tracker:") }
+            .filter { entry ->
+                entry.startsWith("udp://", ignoreCase = true) ||
+                    entry.startsWith("http://", ignoreCase = true) ||
+                    entry.startsWith("https://", ignoreCase = true) ||
+                    entry.startsWith("ws://", ignoreCase = true) ||
+                    entry.startsWith("wss://", ignoreCase = true)
+            }
+        val trackerSources = normalizedTrackers.map { "tracker:$it" }.takeIf { it.isNotEmpty() }
+        val magnet = buildString {
+            append("magnet:?xt=urn:btih:")
+            append(infoHash.trim())
+            normalizedTrackers.forEach { tracker ->
+                append("&tr=")
+                append(java.net.URLEncoder.encode(tracker, "UTF-8"))
+            }
+        }
+        val stream = Stream(
+            name = null,
+            title = filename,
+            description = null,
+            url = null,
+            ytId = null,
+            infoHash = infoHash,
+            fileIdx = fileIdx,
+            externalUrl = null,
+            behaviorHints = StreamBehaviorHints(
+                notWebReady = null,
+                bingeGroup = null,
+                countryWhitelist = null,
+                proxyHeaders = null,
+                videoHash = null,
+                videoSize = null,
+                filename = filename,
+            ),
+            addonName = "",
+            addonLogo = null,
+            sources = trackerSources,
+            clientResolve = StreamClientResolve(
+                type = "debrid",
+                infoHash = infoHash,
+                fileIdx = fileIdx,
+                magnetUri = magnet,
+                sources = trackerSources,
+                torrentName = null,
+                filename = filename,
+                mediaType = null,
+                mediaId = null,
+                mediaOnlyId = null,
+                title = filename,
+                season = season,
+                episode = episode,
+                service = providerId,
+                serviceIndex = null,
+                serviceExtension = null,
+                isCached = true,
+                stream = null,
+            ),
+        )
+        return resolve(stream, season, episode, bypassCache = true)
     }
 
     suspend fun resolveToPlayableStream(

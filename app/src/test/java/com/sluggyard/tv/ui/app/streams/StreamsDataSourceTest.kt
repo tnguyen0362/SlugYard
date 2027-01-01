@@ -94,6 +94,35 @@ class StreamsDataSourceTest {
         assertEquals(1, checks.get())
     }
 
+    @Test
+    fun `every torrent is cache checked when an addon returns more than one batch`() = runTest {
+        val checker = object : DebridProactiveCacheChecker {
+            override val service = DebridService.TORBOX
+            override suspend fun check(infoHashes: Set<String>): Map<String, CacheCheckResult> =
+                infoHashes.associateWith { CacheCheckResult.Definitive(true) }
+        }
+        val rows = (1..95).joinToString(",") { """{"name":"Torrent $it","infoHash":"hash$it"}""" }
+        val source = StreamsDataSource(
+            registrySnapshot = { AddonRegistryState(listOf(addon("one"), addon("two"))) },
+            gateway = object : StremioAddonGateway {
+                override suspend fun fetchManifest(manifestUrl: String) = error("unused")
+                override suspend fun fetchCatalog(manifestUrl: String, type: String, catalogId: String, extras: Map<String, String>) = error("unused")
+                override suspend fun fetchMeta(manifestUrl: String, type: String, id: String) = error("unused")
+                override suspend fun fetchStreams(manifestUrl: String, type: String, id: String) = AddonTransportResult.Success(
+                    Json.parseToJsonElement("""{"streams":[$rows]}""").jsonObject,
+                )
+                override suspend fun fetchSubtitles(manifestUrl: String, type: String, id: String, langs: String?) = error("unused")
+            },
+            proactiveCacheCheckers = setOf(checker),
+        )
+
+        val states = source.streamGroups("movie", "id", DebridService.TORBOX).toList().last()
+            .flatMap { (it.state as StreamGroupState.Content).streams }
+            .groupingBy { it.cacheState }.eachCount()
+
+        assertEquals(mapOf(com.sluggyard.tv.core.streamresolution.StreamCacheState.CACHED to 190), states)
+    }
+
     private fun addon(id: String) = ManagedAddon(
         manifestUrl = "https://$id.test/manifest.json",
         manifest = AddonManifestContract(id = id, name = id, resources = setOf(AddonResource.STREAM)),

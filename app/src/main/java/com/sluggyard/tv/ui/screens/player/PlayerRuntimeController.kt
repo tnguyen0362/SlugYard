@@ -230,6 +230,8 @@ class PlayerRuntimeController(
     fun getCurrentHeaders(): Map<String, String> = currentHeaders
 
     fun stopAndRelease() {
+        // A recovery still waiting for the network must not start a player nobody is watching.
+        cancelPlaybackRecovery()
         releasePlayer()
     }
 
@@ -363,6 +365,8 @@ class PlayerRuntimeController(
      */
     internal var suppressNextPlaybackProgressFlush: Boolean = false
     internal var lastKnownDuration: Long = 0L
+    /** Last libmpv `time-pos` that was actually reported. Not cleared when EOF drops the property. */
+    internal var lastMpvTimePosMs: Long = 0L
 
     internal var playbackStartedForParentalGuide = false
     internal var hasRenderedFirstFrame = false
@@ -371,6 +375,17 @@ class PlayerRuntimeController(
     internal var rebufferCount: Int = 0
     internal var rebufferTotalMs: Long = 0L
     internal var rebufferStartedAtMs: Long = 0L
+
+    // Starvation detection for the quality-fallback offer. Closed episodes land in a rolling
+    // log (endElapsedMs to durationMs); cumulative starvation inside the window — or one long
+    // continuous stall — surfaces the one-tap fallback prompt. A pause that happens DURING a
+    // stall extends the episode (capped): pause-buffer-resume is the canonical viewer response
+    // to starvation and must count as distress, not as recovery.
+    internal var starvationEpisodeStartedAtMs: Long = 0L
+    internal var starvationPauseStartedAtMs: Long = 0L
+    internal val starvationEpisodeLog = java.util.ArrayDeque<Pair<Long, Long>>()
+    internal var starvationOfferSnoozedUntilMs: Long = 0L
+    internal var starvationSmoothSinceMs: Long = 0L
     /** Back buffer (ms) currently in force, after the first-frame DV7/low-RAM resolution. */
     internal var effectiveBackBufferDurationMs: Int = 0
     /** Custom LoadControl for this playback (null when using stock); used to resolve the back buffer at first frame. */
@@ -396,11 +411,17 @@ class PlayerRuntimeController(
     internal var skipIntroFetchedKey: String? = null
     internal var skipIntroInFlightKey: String? = null
     internal val autoSkippedIntervalKeys: MutableSet<String> = mutableSetOf()
+    internal var lastSkippedIntervalKey: String? = null
+    internal var skipLookupRetryKey: String? = null
+    internal var skipLookupRetries: Int = 0
+    internal var lastSkippedIntervalAtMs: Long = 0L
     internal var lastActiveSkipType: String? = null
     internal var autoSubtitleSelected: Boolean = false
     internal var subtitleMode: Boolean = false
     /** Rewrite player owns addon subtitle fetching; Search re-runs [SubtitleDataSource]. */
     internal var rewriteSubtitleSearchHandler: (() -> Unit)? = null
+    /** Starts the next episode from the hosting screen. */
+    internal var nextEpisodeHandler: (() -> Boolean)? = null
     internal var rewriteSubtitleLanguageHandler: ((String?) -> Unit)? = null
     internal var addonSubtitles: List<Subtitle> = emptyList()
     internal var addonSubtitleFetchJob: Job? = null
@@ -508,6 +529,17 @@ class PlayerRuntimeController(
     internal var consecutiveAutoPlayCount: Int = 0
     internal var errorRetryJob: Job? = null
     internal var stableProgressResetJob: Job? = null
+    internal var streamRelinkJob: Job? = null
+    internal var standbyResumeJob: Job? = null
+    /** elapsedRealtime of the pause still in effect; 0 while playing. */
+    internal var stoppedAtElapsedMs: Long = 0L
+    internal var stoppedPositionMs: Long = 0L
+    /** The player died while the app was in the background; the next Play must rebuild it. */
+    internal var needsFreshStart: Boolean = false
+    internal val mpvStall = MpvStallTracker()
+    internal var streamRelinkAttempts: Int = 0
+    /** URLs already relinked after a mid-playback 401/403/404/410 — caps the retry loop per link. */
+    internal val relinkedDeadStreamUrls: MutableSet<String> = mutableSetOf()
     @Volatile internal var currentPlayerSettingsForReport: PlayerSettings = PlayerSettings()
 
     internal val dv7ToHevcForcedStreamUrls: MutableSet<String> = mutableSetOf()

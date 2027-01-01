@@ -95,9 +95,10 @@ sealed interface CwRailRow {
  * Rules (must be unit-tested):
  *  1. Seeds advance to the next unwatched episode via episode order. No next (or only unaired
  *     when unaired-off) => the show is dropped.
- *  2. Every true mid-stream resume is kept while started and below the 98% completion constant.
- *  3. Same series key: Resume wins over NextUp.
- *  4. Movies: resume only; complete >= 98% is gone; no next-up.
+ *  2. Every true mid-stream resume is kept while started and not yet finished ([WatchStatePolicy.isCompleted]).
+ *  3. Same series key: Resume wins over NextUp, unless that episode or a later one was finished
+ *     more recently (an old half-watched episode must not drag the viewer backwards).
+ *  4. Movies: resume only; finished is gone; no next-up.
  *  5. Rows sort by last activity.
  *  6. Raw 100% history rows are never emitted as resumes.
  */
@@ -111,19 +112,19 @@ object ContinueWatchingMembership {
         today: LocalDate = LocalDate.now(),
         cap: Int = 32,
     ): List<CwRailRow> {
+        val newestSeedByKey = seeds
+            .filter(::isTrustedSeed)
+            .groupBy(CwNextUpSeed::seriesKey)
+            .mapValues { (_, group) -> group.maxByOrNull(CwNextUpSeed::watchedAtMs)!! }
         val resumeByKey = resumeInputs
             .asSequence()
             .filter(::isResumable)
             .groupBy(CwResumeInput::seriesKey)
             .mapValues { (_, group) -> group.maxByOrNull(CwResumeInput::updatedAtEpochMs)!! }
+            .filterValues { resume -> !isSupersededBy(resume, newestSeedByKey[resume.seriesKey]) }
         val resumeKeys = resumeByKey.keys
 
-        val nextUpRows = seeds
-            .asSequence()
-            .filter(::isTrustedSeed)
-            .groupBy(CwNextUpSeed::seriesKey)
-            .mapValues { (_, group) -> group.maxByOrNull(CwNextUpSeed::watchedAtMs)!! }
-            .values
+        val nextUpRows = newestSeedByKey.values
             .filter { seed -> seed.seriesKey !in resumeKeys && seed.seriesKey !in dismissedShowIds }
             .mapNotNull { seed ->
                 val order = episodeOrder[seed.showId].orEmpty()
@@ -146,7 +147,6 @@ object ContinueWatchingMembership {
                     lastActivityMs = seed.watchedAtMs,
                 )
             }
-            .toList()
 
         val resumeRows = resumeByKey.values.map { input ->
             CwRailRow.Resume(
@@ -179,7 +179,7 @@ object ContinueWatchingMembership {
      * [showUnaired] is off, the show is dropped rather than skipped ahead (fail-open).
      *
      * When [order] is empty (meta / Trakt unavailable), fail-open to the next episode number
-     * in the same season so ≥98% completion still surfaces Next Up instead of vanishing.
+     * in the same season so a finished episode still surfaces Next Up instead of vanishing.
      */
     fun nextEpisodeAfter(
         order: List<CwEpisodeOrderItem>,
@@ -202,12 +202,19 @@ object ContinueWatchingMembership {
     private fun isResumable(input: CwResumeInput): Boolean {
         if (input.remoteProgressFraction != null) {
             return input.remoteProgressFraction >= STARTED_PROGRESS_FRACTION &&
-                input.remoteProgressFraction < COMPLETED_PROGRESS_FRACTION
+                !WatchStatePolicy.isCompleted(input.remoteProgressFraction, input.durationMs)
         }
         if (input.durationMs > 0L) {
             return WatchStatePolicy.isStartedButIncomplete(input.positionMs, input.durationMs)
         }
         return input.positionMs >= STARTED_MIN_POSITION_MS
+    }
+
+    private fun isSupersededBy(resume: CwResumeInput, finished: CwNextUpSeed?): Boolean {
+        if (finished == null || finished.watchedAtMs <= resume.updatedAtEpochMs) return false
+        val season = resume.season ?: return false
+        val episode = resume.episode ?: return false
+        return finished.season > season || (finished.season == season && finished.episode >= episode)
     }
 
     /** Passive Trakt history seeds need a trusted completion fraction before they advance. */

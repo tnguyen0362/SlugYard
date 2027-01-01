@@ -66,6 +66,38 @@ class PostPlayResetRulesTest {
     }
 
     @Test
+    fun `natural end leaves only when no next-episode prompt is up`() {
+        val next = PostPlayMode.AutoPlay(nextEpisode = nextInfo)
+        assertFalse(
+            shouldDispatchNaturalPlaybackEnd(
+                playbackEnded = true,
+                hasError = false,
+                pendingExitReason = null,
+                postPlayMode = next,
+                confirmNextEpisodeOnEnd = false,
+            )
+        )
+        assertFalse(
+            shouldDispatchNaturalPlaybackEnd(
+                playbackEnded = true,
+                hasError = false,
+                pendingExitReason = null,
+                postPlayMode = null,
+                confirmNextEpisodeOnEnd = true,
+            )
+        )
+        assertTrue(
+            shouldDispatchNaturalPlaybackEnd(
+                playbackEnded = true,
+                hasError = false,
+                pendingExitReason = null,
+                postPlayMode = null,
+                confirmNextEpisodeOnEnd = false,
+            )
+        )
+    }
+
+    @Test
     fun `ended playback resets when no post play flow is active`() {
         assertTrue(
             shouldResetPostPlayStateAfterPlaybackEnded(

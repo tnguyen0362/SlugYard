@@ -70,7 +70,7 @@ class SlugYardCommunitySourcePolicyTest {
         // Registry still stores upstream names; Settings never surfaces them individually.
         assertEquals("Torrentio", SlugYardCommunitySourcePolicy.addonDisplayName(torrentio))
         assertEquals("MediaFusion", SlugYardCommunitySourcePolicy.addonDisplayName(mediaFusion))
-        assertEquals("PlayFlix", SlugYardCommunitySourcePolicy.PLAYFLIX_DISPLAY_NAME)
+        assertEquals("SlugYard sources", SlugYardCommunitySourcePolicy.PLAYFLIX_DISPLAY_NAME)
         assertTrue(SlugYardCommunitySourcePolicy.isPlayFlixPackIdentifier(SlugYardCommunitySourcePolicy.PLAYFLIX_PACK_ID))
     }
 

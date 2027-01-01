@@ -2,9 +2,11 @@
 
 This directory contains pre-built AAR files that replace stock Media3 modules with SlugYard-modified versions.
 
-## Media3 Fork Build (v1.10.1)
+## Media3 Fork Build (v1.11.1)
 
-SlugYard maintains a fork of `androidx.media3` at `C:\Users\tnguy\Documents\Media3Fork` (branch `playflix-1.10.1`) with custom performance optimizations. The following 7 modules are built from the forked source:
+SlugYard maintains a fork of `androidx.media3` at `C:\Users\tnguy\Documents\Media3Fork` (branch `playflix-1.11.1`, rebased onto upstream tag `1.11.1`) with custom performance optimizations. The following 7 modules are built from the forked source.
+
+The AAR files currently in this directory are still the **1.10.1** binaries. They are stale until the commands below are run. Do not treat the checked-in AARs as 1.11.1.
 
 | Module | AAR | Purpose |
 |--------|-----|---------|
@@ -18,7 +20,7 @@ SlugYard maintains a fork of `androidx.media3` at `C:\Users\tnguy\Documents\Medi
 
 ### Build Requirements
 
-- **Media3 source:** Fork at `C:\Users\tnguy\Documents\Media3Fork`, branch `playflix-1.10.1`
+- **Media3 source:** Fork at `C:\Users\tnguy\Documents\Media3Fork`, branch `playflix-1.11.1`
 - **Android SDK:** API 34 (compileSdk)
 - **Build tools:** AGP 8.13.2, Kotlin 2.3.0
 - **JDK:** 21 (from Android Studio: `C:\Program Files\Android\Android Studio\jbr`)
@@ -28,7 +30,7 @@ SlugYard maintains a fork of `androidx.media3` at `C:\Users\tnguy\Documents\Medi
 1. Navigate to the forked media3 repository:
    ```bash
    cd C:\Users\tnguy\Documents\Media3Fork
-   git checkout playflix-1.10.1
+   git checkout playflix-1.11.1
    ```
 
 2. Set environment:
@@ -37,31 +39,27 @@ SlugYard maintains a fork of `androidx.media3` at `C:\Users\tnguy\Documents\Medi
    $env:ANDROID_HOME = "C:\Users\tnguy\AppData\Local\Android\Sdk"
    ```
 
-3. Build each module's AAR:
+3. Build each module's AAR. Media3 1.11.1 names these projects `lib-*`, not `:libraries:*`.
+   There is no `:extension-ffmpeg` project. `lib-decoder-ffmpeg` only packages native code when
+   `libraries/decoder_ffmpeg/src/main/jni/ffmpeg` exists, and that tree is not in this fork, so
+   leave the patched `lib-decoder-ffmpeg-release.aar` in place.
    ```bash
-   ./gradlew :libraries:common:bundleReleaseAar
-   ./gradlew :libraries:exoplayer:bundleReleaseAar
-   ./gradlew :libraries:datasource:bundleReleaseAar
-   ./gradlew :libraries:datasource_okhttp:bundleReleaseAar
-   ./gradlew :libraries:exoplayer_hls:bundleReleaseAar
-   ./gradlew :libraries:extractor:bundleReleaseAar
-   ./gradlew :extension-ffmpeg:bundleReleaseAar
+   ./gradlew :lib-common:bundleReleaseAar :lib-exoplayer:bundleReleaseAar :lib-datasource:bundleReleaseAar :lib-datasource-okhttp:bundleReleaseAar :lib-exoplayer-hls:bundleReleaseAar :lib-extractor:bundleReleaseAar
    ```
 
 4. Copy the built AARs to `app/libs/` (note: output path is `buildout/`, not `build/`):
    ```bash
-   cp libraries/common/buildout/outputs/aar/common-release.aar app/libs/lib-common-release.aar
-   cp libraries/exoplayer/buildout/outputs/aar/exoplayer-release.aar app/libs/lib-exoplayer-release.aar
-   cp libraries/datasource/buildout/outputs/aar/datasource-release.aar app/libs/lib-datasource-release.aar
-   cp libraries/datasource_okhttp/buildout/outputs/aar/datasource-okhttp-release.aar app/libs/lib-datasource-okhttp-release.aar
-   cp libraries/exoplayer_hls/buildout/outputs/aar/exoplayer-hls-release.aar app/libs/lib-exoplayer-hls-release.aar
-   cp libraries/extractor/buildout/outputs/aar/extractor-release.aar app/libs/lib-extractor-release.aar
-   cp extension/ffmpeg/buildout/outputs/aar/extension-ffmpeg-release.aar app/libs/lib-decoder-ffmpeg-release.aar
+   cp libraries/common/buildout/outputs/aar/lib-common-release.aar app/libs/lib-common-release.aar
+   cp libraries/exoplayer/buildout/outputs/aar/lib-exoplayer-release.aar app/libs/lib-exoplayer-release.aar
+   cp libraries/datasource/buildout/outputs/aar/lib-datasource-release.aar app/libs/lib-datasource-release.aar
+   cp libraries/datasource_okhttp/buildout/outputs/aar/lib-datasource-okhttp-release.aar app/libs/lib-datasource-okhttp-release.aar
+   cp libraries/exoplayer_hls/buildout/outputs/aar/lib-exoplayer-hls-release.aar app/libs/lib-exoplayer-hls-release.aar
+   cp libraries/extractor/buildout/outputs/aar/lib-extractor-release.aar app/libs/lib-extractor-release.aar
    ```
 
 ### Fork Modifications
 
-The fork includes these custom modifications on top of stock Media3 1.10.1:
+The fork includes these custom modifications on top of stock Media3 1.11.1:
 
 - **SlugYardEngineConfig** (Java) — Global performance toggle in `common` module
 - **ByteBufferDataReader** — Zero-copy interface in `common` module

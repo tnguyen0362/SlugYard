@@ -131,6 +131,9 @@ interface ProviderCredentialSyncBridge {
         service: com.sluggyard.tv.core.streamresolution.DebridService,
         apiKey: String,
     )
+
+    /** Without this the next sync would bring a disconnected key straight back. */
+    suspend fun recordLocalDisconnect(service: com.sluggyard.tv.core.streamresolution.DebridService) = Unit
 }
 
 interface RetryAwareLocalSyncStore {

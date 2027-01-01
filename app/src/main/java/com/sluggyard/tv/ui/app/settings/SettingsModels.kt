@@ -18,6 +18,42 @@ enum class SettingsCategory(
     About("About", "License, privacy, terms, and credits"),
 }
 
+/**
+ * What the viewer sees. Every [SettingsCategory] belongs to exactly one section, so regrouping
+ * can never drop a setting (see SettingsSectionTest).
+ */
+enum class SettingsSection(
+    val title: String,
+    val description: String,
+    val categories: List<SettingsCategory>,
+) {
+    Service(
+        "Streaming service",
+        "Account, sources and addons",
+        listOf(SettingsCategory.Integrations, SettingsCategory.Addons),
+    ),
+    Picture(
+        "Picture and sound",
+        "Quality, TV and speakers",
+        listOf(SettingsCategory.Sources, SettingsCategory.Display, SettingsCategory.Audio),
+    ),
+    Language(
+        "Language and subtitles",
+        "Audio, subtitles and their style",
+        listOf(SettingsCategory.Subtitles),
+    ),
+    Home(
+        "Profiles and Home",
+        "Sync, profiles and what Home shows",
+        listOf(SettingsCategory.Account, SettingsCategory.Profiles, SettingsCategory.Layout),
+    ),
+    About(
+        "Help and about",
+        "Version, crash reports and legal",
+        listOf(SettingsCategory.About),
+    ),
+}
+
 enum class PlayerSetting {
     FrameRateMatching,
     ResolutionMatching,
@@ -43,17 +79,6 @@ data class SettingsCategoryItem(
     val title: String = category.title,
     val description: String = category.description,
 )
-
-sealed interface SettingsDestination {
-    data object Root : SettingsDestination
-    data class Detail(val category: SettingsCategory) : SettingsDestination
-}
-
-sealed interface SettingsIntent {
-    data object OpenRoot : SettingsIntent
-    data class Open(val category: SettingsCategory) : SettingsIntent
-    data object Back : SettingsIntent
-}
 
 object SettingsPolicy {
     val categories: List<SettingsCategory> = listOf(
@@ -87,13 +112,4 @@ object SettingsPolicy {
         PlayerSetting.Autoplay,
         PlayerSetting.IntroSkip -> false
     }
-}
-
-fun reduceSettingsDestination(
-    current: SettingsDestination,
-    intent: SettingsIntent,
-): SettingsDestination = when (intent) {
-    SettingsIntent.OpenRoot -> SettingsDestination.Root
-    is SettingsIntent.Open -> SettingsDestination.Detail(intent.category)
-    SettingsIntent.Back -> SettingsDestination.Root
 }

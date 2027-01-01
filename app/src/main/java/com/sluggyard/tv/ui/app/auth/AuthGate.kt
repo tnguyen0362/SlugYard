@@ -92,7 +92,7 @@ fun AuthGate(
             SupabaseSessionState.Corrupt -> message = "The saved session could not be restored. Sign in again."
             SupabaseSessionState.SignedOut -> {
                 // Guest is an ongoing usage mode, not a one-shot bypass: once someone picks
-                // "Continue as Guest" we must not force them back through this screen on every
+                // "Continue without an account" we must not force them back through this screen on every
                 // process restart (TV low-memory kill, reboot, app update, etc).
                 if (guestSession.isGuest() && !forceChoice) onAuthenticated()
             }
@@ -119,7 +119,8 @@ fun AuthGate(
             modifier = modifier.fillMaxSize(),
             color = SlugYardPalette.Canvas,
         ) {
-            Column(
+            // Signed-in and guest viewers pass straight through; do not flash the choice at them.
+            if (!bootstrapping) Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(
@@ -136,7 +137,7 @@ fun AuthGate(
                     Text("SlugYard", style = androidx.compose.material3.MaterialTheme.typography.displayLarge)
                     Text(
                         text = when (mode) {
-                            AuthGateMode.Choice -> "Use an account to sync across devices, or continue locally as a guest."
+                            AuthGateMode.Choice -> "Sign in to keep your list and progress on every TV, or start watching without an account."
                             AuthGateMode.SignIn -> "Sign in to continue with sync enabled."
                             AuthGateMode.CreateAccount -> "Create an account to sync this TV with your other devices."
                         },
@@ -154,18 +155,18 @@ fun AuthGate(
                             Text(error, color = SlugYardPalette.Danger)
                         }
                         AuthActionButton(
-                            label = "Sign In",
+                            label = "Sign in",
                             onClick = { mode = AuthGateMode.SignIn; message = null },
                             primary = true,
                             modifier = Modifier.focusRequester(choiceFocusRequester),
                         )
                         AuthActionButton(
-                            label = "Create Account",
+                            label = "Create an account",
                             onClick = { mode = AuthGateMode.CreateAccount; message = null },
                             primary = false,
                         )
                         AuthActionButton(
-                            label = "Continue as Guest",
+                            label = "Continue without an account",
                                 onClick = {
                                     scope.launch {
                                     // Guest mode must not inherit an old authenticated session;
@@ -203,7 +204,7 @@ fun AuthGate(
                             )
                         }
                         AuthActionButton(
-                            label = if (busy) "Working…" else if (mode == AuthGateMode.SignIn) "Sign In" else "Create Account",
+                            label = if (busy) "Working…" else if (mode == AuthGateMode.SignIn) "Sign in" else "Create an account",
                             onClick = {
                                 if (busy) return@AuthActionButton
                                 scope.launch {
@@ -251,53 +252,14 @@ private fun AuthActionButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(SlugYardTvMetrics.CardCornerRadius)
-    val focusModifier = if (focused) {
-        Modifier.border(SlugYardTvMetrics.FocusRingWidth, SlugYardPalette.FocusRing, shape)
-    } else {
-        Modifier
-    }
-    val colors = if (primary) {
-        ButtonDefaults.buttonColors(
-            containerColor = SlugYardPalette.Accent,
-            contentColor = Color(0xFF181818),
-            disabledContainerColor = SlugYardPalette.SurfaceElevated,
-            disabledContentColor = SlugYardPalette.OnCanvasMuted,
-        )
-    } else {
-        ButtonDefaults.outlinedButtonColors(contentColor = SlugYardPalette.OnCanvas)
-    }
-    if (primary) {
-        Button(
-            onClick = onClick,
-            enabled = enabled,
-            modifier = modifier
-                .then(focusModifier)
-                .onFocusChanged { focused = it.isFocused }
-                .fillMaxWidth()
-                .height(58.dp),
-            shape = shape,
-            colors = colors,
-        ) {
-            Text(label)
-        }
-    } else {
-        OutlinedButton(
-            onClick = onClick,
-            enabled = enabled,
-            modifier = modifier
-                .then(focusModifier)
-                .onFocusChanged { focused = it.isFocused }
-                .fillMaxWidth()
-                .height(58.dp),
-            shape = shape,
-            border = BorderStroke(1.dp, SlugYardPalette.OnCanvasMuted),
-            colors = colors,
-        ) {
-            Text(label)
-        }
-    }
+    com.sluggyard.tv.ui.app.TvButton(
+        label = label,
+        onClick = onClick,
+        modifier = modifier,
+        style = if (primary) com.sluggyard.tv.ui.app.ButtonStyle.Primary else com.sluggyard.tv.ui.app.ButtonStyle.Secondary,
+        enabled = enabled,
+        fillMaxWidth = true,
+    )
 }
 
 private fun SyncResult.Failure.message(): String = when (kind) {

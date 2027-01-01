@@ -45,7 +45,12 @@ import coil3.request.ImageRequest
 import coil3.size.Size
 import com.sluggyard.tv.ui.design.SlugYardPalette
 import com.sluggyard.tv.ui.design.SlugYardTvMetrics
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import com.sluggyard.tv.ui.app.TitleLogo
+import com.sluggyard.tv.ui.app.TvButton
 import com.sluggyard.tv.ui.app.preferTvBackdropUrl
+import com.sluggyard.tv.ui.app.titleLogoUrl
 import com.sluggyard.tv.ui.app.requestFocusReliably
 
 /**
@@ -58,9 +63,10 @@ fun WatchHubScreen(
     posterUrl: String?,
     platforms: List<WatchHubPlatform>,
     loading: Boolean,
-    message: String? = null,
+    @Suppress("UNUSED_PARAMETER") message: String? = null,
     onBack: () -> Unit,
-    onInstallCommunityAddons: (() -> Unit)? = null,
+    onConnectService: () -> Unit,
+    contentId: String? = null,
     contentFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -99,27 +105,22 @@ fun WatchHubScreen(
                     horizontal = SlugYardTvMetrics.ScreenHorizontalInset,
                     vertical = SlugYardTvMetrics.ScreenVerticalInset,
                 ),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Bottom),
         ) {
+            TitleLogo(
+                logoUrl = titleLogoUrl(contentId),
+                title = title,
+                modifier = Modifier.width(320.dp).height(92.dp),
+            )
             Text(
-                "WatchHub",
-                style = MaterialTheme.typography.titleMedium,
-                color = SlugYardPalette.Accent,
+                "Connect a streaming service to play this here",
+                style = MaterialTheme.typography.headlineSmall,
+                color = Color.White,
                 fontWeight = FontWeight.SemiBold,
             )
-            Text(
-                title,
-                style = MaterialTheme.typography.headlineMedium,
-                color = Color.White,
-                fontWeight = FontWeight.Medium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                "Where to watch",
-                style = MaterialTheme.typography.titleLarge,
-                color = Color.White.copy(alpha = 0.92f),
-            )
+            if (platforms.isNotEmpty()) {
+                Text("It is also on:", style = MaterialTheme.typography.bodyLarge, color = SlugYardPalette.OnCanvasMuted)
+            }
             when {
                 loading -> {
                     Row(
@@ -132,7 +133,7 @@ fun WatchHubScreen(
                             color = Color.White,
                         )
                         Text(
-                            "Checking streaming platforms…",
+                            "Checking where else it is available",
                             style = MaterialTheme.typography.bodyLarge,
                             color = Color.White.copy(alpha = 0.9f),
                         )
@@ -153,67 +154,15 @@ fun WatchHubScreen(
                         }
                     }
                 }
-                else -> {
-                    Text(
-                        message
-                            ?: "No streaming platforms found for this title. Connect a debrid provider for torrent sources, or install community addons to enable WatchHub.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Color.White.copy(alpha = 0.88f),
-                    )
-                }
+                else -> Text(
+                    "TorBox, Real-Debrid or Premiumize. It takes a minute and you only do it once.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = Color.White.copy(alpha = 0.88f),
+                )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                var backFocused by remember { mutableStateOf(false) }
-                Button(
-                    onClick = onBack,
-                    shape = RoundedCornerShape(SlugYardTvMetrics.PillCornerRadius),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = SlugYardPalette.SurfaceElevated,
-                        contentColor = Color.White,
-                    ),
-                    modifier = Modifier
-                        .focusRequester(backFocusRequester)
-                        .onFocusChanged { backFocused = it.isFocused }
-                        .then(
-                            if (backFocused) {
-                                Modifier.border(
-                                    3.dp,
-                                    SlugYardPalette.FocusRing,
-                                    RoundedCornerShape(SlugYardTvMetrics.PillCornerRadius),
-                                )
-                            } else {
-                                Modifier
-                            },
-                        ),
-                ) {
-                    Text("Back")
-                }
-                if (onInstallCommunityAddons != null && platforms.isEmpty() && !loading) {
-                    var installFocused by remember { mutableStateOf(false) }
-                    Button(
-                        onClick = onInstallCommunityAddons,
-                        shape = RoundedCornerShape(SlugYardTvMetrics.PillCornerRadius),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = SlugYardPalette.Accent,
-                            contentColor = Color.Black,
-                        ),
-                        modifier = Modifier
-                            .onFocusChanged { installFocused = it.isFocused }
-                            .then(
-                                if (installFocused) {
-                                    Modifier.border(
-                                        3.dp,
-                                        SlugYardPalette.FocusRing,
-                                        RoundedCornerShape(SlugYardTvMetrics.PillCornerRadius),
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                    ) {
-                        Text("Install community addons")
-                    }
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvButton("Connect a service", onConnectService, focusRequester = backFocusRequester)
+                TvButton("Back", onBack)
             }
         }
     }

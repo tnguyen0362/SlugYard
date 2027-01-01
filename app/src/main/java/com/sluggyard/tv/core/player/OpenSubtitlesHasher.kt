@@ -25,8 +25,12 @@ object OpenSubtitlesHasher {
                 if (fileSize < CHUNK_SIZE * 2) return@withContext null
 
                 var hash = fileSize
-                hash += readChunkSum(url, headers, offset = 0, length = CHUNK_SIZE)
-                hash += readChunkSum(url, headers, offset = fileSize - CHUNK_SIZE, length = CHUNK_SIZE)
+                val headSum = readChunkSum(url, headers, offset = 0, length = CHUNK_SIZE)
+                    ?: return@withContext null
+                val tailSum = readChunkSum(url, headers, offset = fileSize - CHUNK_SIZE, length = CHUNK_SIZE)
+                    ?: return@withContext null
+                hash += headSum
+                hash += tailSum
 
                 Result(
                     hash = "%016x".format(hash),
@@ -64,12 +68,24 @@ object OpenSubtitlesHasher {
         }
     }
 
-    private fun readChunkSum(url: String, headers: Map<String, String>, offset: Long, length: Long): Long {
+    private fun readChunkSum(url: String, headers: Map<String, String>, offset: Long, length: Long): Long? {
         val conn = openConnection(url, headers, method = "GET")
         conn.setRequestProperty("Range", "bytes=$offset-${offset + length - 1}")
         var sum = 0L
         try {
             conn.connect()
+            // A 200 body is the start of the file, not the requested range. Hashing it
+            // still produces 16 hex digits, and OpenSubtitles then returns a subtitle
+            // for a different release (late or early) or no match at all.
+            if (!openSubtitlesRangeIsUsable(
+                    statusCode = conn.responseCode,
+                    contentRange = conn.getHeaderField("Content-Range"),
+                    offset = offset,
+                    length = length,
+                )
+            ) {
+                return null
+            }
             val stream: InputStream = conn.inputStream
             val buf = ByteArray(LONG_SIZE)
             var remaining = length
@@ -80,10 +96,11 @@ object OpenSubtitlesHasher {
                     if (n < 0) break
                     read += n
                 }
-                if (read < LONG_SIZE) break
+                if (read < LONG_SIZE) return null
                 sum += buf.toLongLE()
                 remaining -= LONG_SIZE
             }
+            if (remaining != 0L) return null
             stream.close()
         } finally {
             conn.disconnect()
@@ -104,6 +121,27 @@ object OpenSubtitlesHasher {
         conn.setRequestProperty("Connection", "close")
         return conn
     }
+
+    /**
+     * True only for a 206 that covers exactly [offset, offset+length). A missing
+     * Content-Range is accepted because some CDNs omit it on a real partial body.
+     * A present but different range is not.
+     */
+    internal fun openSubtitlesRangeIsUsable(
+        statusCode: Int,
+        contentRange: String?,
+        offset: Long,
+        length: Long,
+    ): Boolean {
+        if (statusCode != HttpURLConnection.HTTP_PARTIAL || length <= 0L) return false
+        val header = contentRange?.trim()?.takeIf { it.isNotEmpty() } ?: return true
+        val match = CONTENT_RANGE.find(header) ?: return false
+        val start = match.groupValues[1].toLongOrNull() ?: return false
+        val end = match.groupValues[2].toLongOrNull() ?: return false
+        return start == offset && end == offset + length - 1L
+    }
+
+    private val CONTENT_RANGE = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
 
     private fun ByteArray.toLongLE(): Long {
         var v = 0L

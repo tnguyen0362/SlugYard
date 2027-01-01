@@ -1,5 +1,6 @@
 package com.sluggyard.tv.data.repository
 
+import com.sluggyard.tv.core.watchstate.seasonLocalEpisodeOrder
 import com.sluggyard.tv.core.network.NetworkResult
 import android.util.Log
 import com.sluggyard.tv.data.local.TraktAuthDataStore
@@ -15,6 +16,7 @@ import com.sluggyard.tv.domain.repository.MetaRepository
 import com.sluggyard.tv.domain.repository.WatchProgressRepository
 import com.sluggyard.tv.ui.app.data.LibraryWatchRepository
 import com.sluggyard.tv.ui.app.data.WatchedMark
+import com.sluggyard.tv.ui.screens.player.PlayerNextEpisodeRules
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -67,7 +69,8 @@ class WatchProgressRepositoryImpl @Inject constructor(
     private data class EpisodeMetadata(
         val title: String?,
         val thumbnail: String?,
-        val runtimeMs: Long = 0L
+        val runtimeMs: Long = 0L,
+        val released: String? = null,
     )
 
     private data class ContentMetadata(
@@ -167,7 +170,8 @@ class WatchProgressRepositoryImpl @Inject constructor(
                         (season to episode) to EpisodeMetadata(
                             title = video.title,
                             thumbnail = video.thumbnail,
-                            runtimeMs = (video.runtime ?: 0).toLong() * 60_000L
+                            runtimeMs = (video.runtime ?: 0).toLong() * 60_000L,
+                            released = video.released,
                         )
                     }
                     .toMap()
@@ -313,9 +317,11 @@ class WatchProgressRepositoryImpl @Inject constructor(
         return useTraktProgressFlow()
             .flatMapLatest { useTraktProgress ->
                 if (useTraktProgress) {
+                    // Playback asks with the episode's id; Trakt rows are filed under the show.
+                    val showId = seriesContentId(contentId)
                     traktProgressService.observeAllProgress().map { items ->
                         items.firstOrNull {
-                            it.contentId == contentId && it.season == season && it.episode == episode
+                            (it.contentId == contentId || it.contentId == showId) && it.season == season && it.episode == episode
                         }
                     }
                 } else {
@@ -362,8 +368,9 @@ class WatchProgressRepositoryImpl @Inject constructor(
                         emit(
                             fetchContentMetadata(contentId = showId, contentType = "series")
                                 ?.episodes
+                                ?.filterValues { PlayerNextEpisodeRules.hasEpisodeAired(it.released) }
                                 ?.keys
-                                ?.sortedWith(compareBy({ it.first }, { it.second }))
+                                ?.let(::seasonLocalEpisodeOrder)
                                 .orEmpty(),
                         )
                     }

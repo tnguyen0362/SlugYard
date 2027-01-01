@@ -39,8 +39,8 @@ import java.net.URI
 
 private const val REWRITE_STREAM_SOURCE_TAG = "StreamSources"
 
-/** First TorBox checkcached batch per addon — enough for auto-pick, not the whole dump. */
-private const val MaxProactiveCacheHashesPerAddon = 40
+/** Hashes per TorBox checkcached call. The first batch unlocks auto-pick; the rest follow behind it. */
+private const val ProactiveCacheBatchSize = 40
 
 /** Coalesce TorBox probe → Compose updates; unthrottled emits were janking the Onn mid-scrape. */
 private const val CacheEmitMinIntervalMs = 350L
@@ -85,6 +85,8 @@ class StreamsDataSource(
         val cacheStates = mutableMapOf<String, StreamCacheState>()
         val cacheChecksInFlight = mutableSetOf<String>()
         val cacheSemaphore = Semaphore(permits = 2)
+        // Follow-up batches use their own lane so they never delay another addon's first batch.
+        val cacheOverflowSemaphore = Semaphore(permits = 1)
         var lastCacheEmitElapsedMs = 0L
         var cacheEmitCoalesceJob: Job? = null
         suspend fun snapshotAndSend() {
@@ -236,50 +238,53 @@ class StreamsDataSource(
             if (checker != null && hashes.isNotEmpty()) {
                 // Cache probes are independent of addon fetches. Keep source discovery
                 // progressive instead of blocking the collector on one provider timeout.
-                // Cap the first probe batch — TorBox checkcached on 200+ hashes was delaying
+                // Batch the probes — TorBox checkcached on 200+ hashes was delaying
                 // the first CACHED flags that unlock movie auto-pick (Mario ~2min Finding).
                 val hashesToCheck = groupsMutex.withLock {
                     hashes
                         .filter { it !in cacheStates && cacheChecksInFlight.add(it) }
-                        .take(MaxProactiveCacheHashesPerAddon)
-                        .toSet()
                 }
-                if (hashesToCheck.isEmpty()) return@collect
-                cacheJobs += launch {
-                    val states = try {
-                        cacheSemaphore.withPermit {
-                            resolveProactiveCacheStates(checker.service, hashesToCheck, checker.check(hashesToCheck))
+                // Every hash marked in flight must be probed: one left behind stays CHECKING, which
+                // auto-pick can never select, and blocks other addons from probing it.
+                hashesToCheck.chunked(ProactiveCacheBatchSize).forEachIndexed { batchIndex, batch ->
+                    val batchHashes = batch.toSet()
+                    val lane = if (batchIndex == 0) cacheSemaphore else cacheOverflowSemaphore
+                    cacheJobs += launch {
+                        val states = try {
+                            lane.withPermit {
+                                resolveProactiveCacheStates(checker.service, batchHashes, checker.check(batchHashes))
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            resolveProactiveCacheStates(checker.service, batchHashes, emptyMap())
                         }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        resolveProactiveCacheStates(checker.service, hashesToCheck, emptyMap())
-                    }
-                    groupsMutex.withLock {
-                        cacheStates.putAll(states)
-                        cacheChecksInFlight.removeAll(hashesToCheck)
-                        var changed = false
-                        groups.indices.forEach { groupIndex ->
-                            val current = groups[groupIndex].state as? StreamGroupState.Content
-                                ?: return@forEach
-                            var groupChanged = false
-                            val updated = current.streams.map { candidate ->
-                                val hash = candidate.infoHash?.trim()?.lowercase() ?: return@map candidate
-                                val next = cacheStates[hash] ?: return@map candidate
-                                if (next == candidate.cacheState) candidate
-                                else {
-                                    groupChanged = true
-                                    candidate.copy(cacheState = next)
+                        groupsMutex.withLock {
+                            cacheStates.putAll(states)
+                            cacheChecksInFlight.removeAll(batchHashes)
+                            var changed = false
+                            groups.indices.forEach { groupIndex ->
+                                val current = groups[groupIndex].state as? StreamGroupState.Content
+                                    ?: return@forEach
+                                var groupChanged = false
+                                val updated = current.streams.map { candidate ->
+                                    val hash = candidate.infoHash?.trim()?.lowercase() ?: return@map candidate
+                                    val next = cacheStates[hash] ?: return@map candidate
+                                    if (next == candidate.cacheState) candidate
+                                    else {
+                                        groupChanged = true
+                                        candidate.copy(cacheState = next)
+                                    }
+                                }
+                                if (groupChanged) {
+                                    changed = true
+                                    groups[groupIndex] = groups[groupIndex].copy(
+                                        state = StreamGroupState.Content(updated),
+                                    )
                                 }
                             }
-                            if (groupChanged) {
-                                changed = true
-                                groups[groupIndex] = groups[groupIndex].copy(
-                                    state = StreamGroupState.Content(updated),
-                                )
-                            }
+                            if (changed) scheduleThrottledCacheEmit()
                         }
-                        if (changed) scheduleThrottledCacheEmit()
                     }
                 }
             }
@@ -323,7 +328,8 @@ private val CLEAN_SPACE = Regex("\\s+")
 // Torrentio-style: "[TB+]" = cached/instant, "[TB download]" = NOT cached. Matching any "[TB"
 // marked every uncached stream as cached, so auto-pick queued a download and stalled to timeout.
 private val TB_BADGE_HINT = Regex("""\[\s*tb\s*\+""")
-private val INSTANT_CACHED_HINT = Regex("""\b(?:instant|cached)\b""")
+private val INSTANT_CACHED_HINT = // Not in front of a year: "Instant.Family.2018" is a film.
+    Regex("""\b(?:instant|cached)\b(?!.*\b(?:19|20)\d{2}\b)""")
 
 /** True when Meteor/Torrentio/Comet already labeled the row Instant/⚡/Cached. */
 internal fun looksAddonMarkedInstant(text: String): Boolean {

@@ -99,9 +99,9 @@ fun CloudManagerScreen(
             .padding(bottom = 48.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        Text("Cloud Manager", style = MaterialTheme.typography.displaySmall)
+        Text("Cloud files", style = MaterialTheme.typography.displaySmall)
         Text(
-            "Connect and manage the cloud service used to resolve streams.",
+            "Your streaming service and the files saved in it.",
             color = SlugYardPalette.OnCanvasMuted,
             style = MaterialTheme.typography.bodyLarge,
         )
@@ -114,12 +114,12 @@ fun CloudManagerScreen(
         ) {
             val active = connection.activeService
             Text(
-                if (active == null) "No cloud service connected"
-                else "${serviceLabel(active)} is active",
+                if (active == null) "No streaming service connected"
+                else "${serviceLabel(active)} is in use",
                 style = MaterialTheme.typography.titleLarge,
             )
             Text(
-                "Connect one or more cloud services here. The active service is used for torrent resolution.",
+                "You can connect more than one. The one in use plays everything.",
                 color = SlugYardPalette.OnCanvasMuted,
                 style = MaterialTheme.typography.bodyLarge,
             )
@@ -184,7 +184,7 @@ fun CloudManagerScreen(
             }
             message?.let { Text(it, color = SlugYardPalette.Danger, style = MaterialTheme.typography.bodyMedium) }
             TextButton(onClick = onOpenSettings, enabled = !busy) {
-                Text("Open all integration settings")
+                Text("Back to Settings")
             }
         }
         if (showTorboxCloud) {
@@ -227,7 +227,7 @@ private fun TorboxCloudFilesSection(
     ) {
         Text("Cloud files", style = MaterialTheme.typography.titleLarge)
         Text(
-            "Torrents stored in your TorBox cloud. Focus a file and press OK to play.",
+            "Saved in your TorBox account. Press OK to play one.",
             color = SlugYardPalette.OnCanvasMuted,
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -243,7 +243,7 @@ private fun TorboxCloudFilesSection(
                 style = MaterialTheme.typography.bodyMedium,
             )
             files.isEmpty() -> Text(
-                "No cloud torrents yet.",
+                "Nothing saved yet.",
                 color = SlugYardPalette.OnCanvasMuted,
                 style = MaterialTheme.typography.bodyLarge,
             )

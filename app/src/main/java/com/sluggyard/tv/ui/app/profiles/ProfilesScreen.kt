@@ -82,7 +82,7 @@ fun ProfilesScreen(
     onCreate: (String) -> Unit,
     onRename: (Profile, String) -> Unit,
     onRemove: (Profile) -> Unit,
-    onBack: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onBack: () -> Unit,
     contentFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -100,9 +100,6 @@ fun ProfilesScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
-            OutlinedButton(onClick = onBack) { Text("Back") }
-        }
         Text("Who's watching?", style = MaterialTheme.typography.displaySmall)
         Spacer(Modifier.height(28.dp))
         LazyRow(
@@ -180,13 +177,8 @@ private fun ProfileAvatarTile(
                 .clip(RoundedCornerShape(50))
                 .background(color)
                 .then(
-                    if (selected) {
-                        Modifier.border(3.dp, SlugYardPalette.OnCanvas, RoundedCornerShape(50))
-                    } else Modifier,
-                )
-                .then(
                     if (avatarFocused) {
-                        Modifier.border(3.dp, SlugYardPalette.FocusRing, RoundedCornerShape(50))
+                        Modifier.border(4.dp, SlugYardPalette.FocusRing, RoundedCornerShape(50))
                     } else Modifier,
                 )
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
@@ -248,7 +240,11 @@ private fun AddProfileTile(onClick: () -> Unit) {
                 .graphicsLayer(scaleX = scale, scaleY = scale)
                 .clip(RoundedCornerShape(50))
                 .background(if (focused) SlugYardPalette.SurfaceElevated else SlugYardPalette.Surface)
-                .border(1.dp, SlugYardPalette.OnCanvasMuted.copy(alpha = 0.5f), RoundedCornerShape(50))
+                .border(
+                    if (focused) 4.dp else 1.dp,
+                    if (focused) SlugYardPalette.FocusRing else SlugYardPalette.OnCanvasMuted.copy(alpha = 0.5f),
+                    RoundedCornerShape(50),
+                )
                 .semantics { contentDescription = "Add profile"; role = Role.Button }
                 .clickable(interactionSource = interaction, indication = null, onClick = onClick),
             horizontalAlignment = Alignment.CenterHorizontally,

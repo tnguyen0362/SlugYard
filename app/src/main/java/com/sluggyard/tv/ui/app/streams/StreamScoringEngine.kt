@@ -47,6 +47,11 @@ internal object StreamScoringEngine {
          * second-screen signal after the user has opened that release once.
          */
         val observedTracksByHash: Map<String, ObservedReleaseTracks> = emptyMap(),
+        /** Release year of the movie; null when unknown. */
+        val releaseYear: Int? = null,
+        /** Requested episode, in season numbering. */
+        val season: Int? = null,
+        val episode: Int? = null,
     )
 
     /**
@@ -64,6 +69,14 @@ internal object StreamScoringEngine {
         val seeders: Int,
         val decodeFit: Int,
         val quality: Int,
+        /** 2 = named like the requested title, 1 = cannot tell. Contradictions never get this far. */
+        val titleFit: Int = 1,
+        /** Movies: how close the file is to a high-quality size this hardware streams easily, 0..3. */
+        val sizeBand: Int = 0,
+        /** Movies: disc and streaming-service sources over re-encodes of them. */
+        val sourceFit: Int = 0,
+        /** Movies: HDR over SDR. Dolby Vision alone can show wrong colors, so it needs an HDR layer. */
+        val hdrFit: Int = 0,
         /** Audio-layout preference fit — soft tiebreak only: 3 exact, 2 compatible surround, 1 neutral, 0 mismatch. */
         val audioFit: Int = 1,
         val sizeFit: Int,
@@ -96,10 +109,14 @@ internal object StreamScoringEngine {
             ContentKind.K_DRAMA, ContentKind.J_DRAMA -> compareValuesBy(
                 this,
                 other,
+                { it.titleFit },
                 { it.softsubFit },
                 { it.seeders },
                 { it.quality },
+                { it.sizeBand },
                 { it.audioFit },
+                { it.sourceFit },
+                { it.hdrFit },
                 { it.sizeFit },
             )
             // Movies / live / mainstream: softsub language fit before seeders/quality so a
@@ -108,10 +125,14 @@ internal object StreamScoringEngine {
             ContentKind.MAINSTREAM, ContentKind.LIVE -> compareValuesBy(
                 this,
                 other,
+                { it.titleFit },
                 { it.softsubFit },
                 { it.seeders },
                 { it.quality },
+                { it.sizeBand },
                 { it.audioFit },
+                { it.sourceFit },
+                { it.hdrFit },
                 { it.sizeFit },
             )
         }
@@ -256,7 +277,7 @@ internal object StreamScoringEngine {
 
     fun rank(candidate: StreamCandidate, context: Context): Rank {
         val text = candidate.searchText().lowercase()
-        val releaseText = candidate.releaseText().lowercase()
+        val releaseText = candidate.tagText(context)
         val kind = classify(context)
         val episodeLike = isEpisodeLike(context)
         val animeEpisode = kind == ContentKind.ANIME && episodeLike
@@ -264,6 +285,9 @@ internal object StreamScoringEngine {
         // ("MediaFusion | Midnight 🧲 ⏳ 720p") or dump metadata that false-triggers "sub"/"en".
         val tracks = trackSignals(releaseText, context, kind, candidate)
         val cache = cacheFit(candidate)
+        val movie = !episodeLike && kind != ContentKind.ANIME && kind != ContentKind.LIVE
+        val sizeGb = resolveSizeBytes(candidate)?.takeIf { it > 0L }?.let { it / 1_073_741_824.0 }
+        val uhd = RESOLUTION_UHD.containsMatchIn(releaseText)
         return Rank(
             kind = kind,
             softsubFit = tracks.softsubFit,
@@ -275,14 +299,39 @@ internal object StreamScoringEngine {
                 // trusted the release is, not how well it streams. Above a modest floor they
                 // tie, letting quality decide: 800-seed 1080p must not beat a 150-seed native
                 // 4K, while 4-seed oddities (re-scaled foreign uploads) still lose.
-                if (kind != ContentKind.ANIME && cache == 2) {
+                if (movie && cache == 2) {
+                    // Ten seeders is proof enough for a file that plays from the debrid server.
+                    if (candidate.seeders == null && parseSeeders(candidate.searchText()) == null) {
+                        CACHED_MOVIE_SEEDER_FIT_CEILING
+                    } else {
+                        fit.coerceAtMost(CACHED_MOVIE_SEEDER_FIT_CEILING)
+                    }
+                } else if (kind != ContentKind.ANIME && cache == 2) {
                     fit.coerceAtMost(CACHED_SEEDER_FIT_CEILING)
                 } else {
                     fit
                 }
             },
             decodeFit = decodeFit(text, animeEpisode),
-            quality = qualityFit(text, animeEpisode, context.digitalReleaseStatus),
+            quality = qualityFit(text, animeEpisode, context.digitalReleaseStatus).let { quality ->
+                when {
+                    !movie || sizeGb == null -> quality
+                    // Past this a single slow moment on the server stalls playback; a good 1080p wins.
+                    sizeGb > MOVIE_COMFORT_MAX_GB -> quality.coerceAtMost(55)
+                    // "4K" squeezed this small looks worse than a proper 1080p.
+                    uhd && sizeGb < 4.0 -> quality.coerceAtMost(80)
+                    else -> quality
+                }
+            },
+            titleFit = if (kind != ContentKind.ANIME && matchOf(candidate, context) == ReleaseTitleMatcher.Match.RIGHT) 2 else 1,
+            sizeBand = if (movie) movieSizeBand(sizeGb, uhd) else 0,
+            sourceFit = if (movie) sourceFit(releaseText) else 0,
+            hdrFit = when {
+                !movie -> 0
+                HDR_LAYER.containsMatchIn(releaseText) -> 2
+                DOLBY_VISION_LAYER.containsMatchIn(releaseText) -> 1
+                else -> 0
+            },
             audioFit = audioFitOf(candidate, context),
             sizeFit = sizeFit(candidate, context, episodeLike),
             usedObservedTracks = tracks.usedObserved,
@@ -471,6 +520,16 @@ internal object StreamScoringEngine {
         ) {
             softsubFit = if (mentionsOtherLanguage(text, preferred)) 2 else 3
         }
+        if (kind == ContentKind.K_DRAMA) {
+            val preferredBase = preferred?.substringBefore('-')
+            if (preferredBase in setOf("en", "eng", "english") && softsubFit in 1..2 &&
+                ENGLISH_SUB_SERVICE.containsMatchIn(text)
+            ) {
+                softsubFit = 3
+            }
+            // A dub replaces the Korean audio.
+            if (softsubFit > 1 && DUBBED_ONLY.containsMatchIn(text) && !dualAudio) softsubFit = 1
+        }
         return TrackSignals(softsubFit = softsubFit, dualFit = dualFit, usedObserved = usedObserved)
     }
 
@@ -552,7 +611,7 @@ internal object StreamScoringEngine {
         return if (episodeLike) {
             episodeSizeScore(sizeGb, text, expected)
         } else {
-            movieSizeScore(sizeGb, expected)
+            movieSizeScore(sizeGb, RESOLUTION_UHD.containsMatchIn(text))
         }
     }
 
@@ -616,6 +675,8 @@ internal object StreamScoringEngine {
         if ("k-drama" in text || "kdrama" in text || "korean drama" in text) return ContentKind.K_DRAMA
         if ("j-drama" in text || "jdrama" in text || "japanese drama" in text) return ContentKind.J_DRAMA
         if (type == "anime") return ContentKind.ANIME
+        val korean = context.language?.trim()?.lowercase()?.substringBefore(',')?.trim() in setOf("ko", "kr", "kor", "korean")
+        if (korean && "animation" !in genres && "anime" !in genres) return ContentKind.K_DRAMA
         val hasAnimeGenre = genres.split(Regex("[,|/\\s]+")).any { it == "anime" } || "anime" in genres
         if (hasAnimeGenre) return ContentKind.ANIME
         val animation = "animation" in genres || "animation" in text
@@ -717,13 +778,46 @@ internal object StreamScoringEngine {
         }
     }
 
-    private fun movieSizeScore(sizeGb: Double, expectedGb: Double): Int {
-        val ratio = sizeGb / expectedGb
+    private fun movieSizeBand(sizeGb: Double?, uhd: Boolean): Int = when {
+        sizeGb == null -> 2
+        uhd -> when {
+            sizeGb < 4 -> 0
+            sizeGb < 10 -> 1
+            sizeGb < 15 -> 2
+            sizeGb <= 45 -> 3
+            sizeGb <= MOVIE_COMFORT_MAX_GB -> 2
+            else -> 0
+        }
+        else -> when {
+            sizeGb < 1.5 -> 0
+            sizeGb < 4 -> 1
+            sizeGb <= 25 -> 3
+            sizeGb <= 40 -> 2
+            else -> 0
+        }
+    }
+
+    /** Nearest to the ideal wins among otherwise equal files. */
+    private fun movieSizeScore(sizeGb: Double, uhd: Boolean): Int {
+        val ideal = if (uhd) MOVIE_IDEAL_UHD_GB else MOVIE_IDEAL_HD_GB
+        return (100 - kotlin.math.abs(sizeGb - ideal) * 2).toInt().coerceIn(10, 100)
+    }
+
+    private fun sourceFit(releaseText: String): Int = when {
+        REENCODED_SOURCE.containsMatchIn(releaseText) -> 1
+        DISC_SOURCE.containsMatchIn(releaseText) -> 3
+        WEB_SOURCE.containsMatchIn(releaseText) -> 2
+        else -> 1
+    }
+
+    /** Is this release the requested movie or episode? Anime numbering varies too much to judge. */
+    private fun matchOf(candidate: StreamCandidate, context: Context): ReleaseTitleMatcher.Match {
+        val names = listOfNotNull(candidate.filename) + candidate.title.lines() +
+            listOfNotNull(candidate.streamDescription?.lines()?.firstOrNull())
         return when {
-            ratio < 0.3 -> 25
-            ratio < 0.5 -> 50
-            ratio < 0.7 -> 75
-            else -> 100
+            classify(context) == ContentKind.ANIME -> ReleaseTitleMatcher.Match.UNSURE
+            isEpisodeLike(context) -> ReleaseTitleMatcher.episode(names, context.season, context.episode)
+            else -> ReleaseTitleMatcher.movie(names, context.title, context.releaseYear)
         }
     }
 
@@ -780,6 +874,31 @@ internal object StreamScoringEngine {
         ).joinToString(" ")
 
     /** Release identity only — used for softsub/dual detection (ignores addon chrome). */
+    /**
+     * Release name for reading tags: lower case, without the film's own title and without its
+     * original language, which is what the viewer expects to hear. Anime keeps its full name.
+     */
+    private fun StreamCandidate.tagText(context: Context): String {
+        val full = releaseText()
+        if (classify(context) == ContentKind.ANIME) return full.lowercase()
+        val text = ReleaseTitleMatcher.withoutTitle(full, context.title).lowercase()
+        val original = context.language?.trim()?.lowercase()?.split(',', '/', '|', ';')?.firstOrNull()?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: return text
+        val preferred = normalizePreferredSubtitle(context.preferredSubtitleLanguage)
+        if (preferred != null && dialogueIsPreferredLanguage(original, preferred)) return text
+        // "KOREAN" on a Korean film is the real audio; "Korean subs" still says something.
+        val names = languageAliases(original).filter { it.length > 2 }
+        if (names.isEmpty()) return text
+        return Regex("\\b(?:${names.joinToString("|") { Regex.escape(it) }})\\b(?![ ._-]*(?:sub|srt|ass\\b))")
+            .replace(text, " ")
+    }
+
+    /** False when the film is already spoken in the viewer's language, so subtitles are optional. */
+    fun needsDialogueSubtitles(context: Context): Boolean {
+        val preferred = normalizePreferredSubtitle(context.preferredSubtitleLanguage) ?: return false
+        return classify(context) == ContentKind.ANIME || !dialogueIsPreferredLanguage(context.language, preferred)
+    }
+
     private fun StreamCandidate.releaseText(): String =
         listOf(
             filename.orEmpty(),
@@ -799,7 +918,10 @@ internal object StreamScoringEngine {
      *   pull the episode out. Opaque giants (S01E01.mkv at 20GB+) stay blocked.
      */
     private fun StreamCandidate.isSaneAutoPlaySize(context: Context): Boolean {
-        if (!isEpisodeLike(context)) return true
+        if (!isEpisodeLike(context)) {
+            val movieSize = resolveSizeBytes(this) ?: return true
+            return movieSize <= MOVIE_NEVER_PICK_GB * 1_073_741_824.0
+        }
         val size = resolveSizeBytes(this) ?: return true
         if (size <= 0L) return true
         val text = releaseText().lowercase()
@@ -879,18 +1001,26 @@ internal object StreamScoringEngine {
     private fun gatedPlayPool(
         pool: List<StreamCandidate>,
         context: Context,
-        @Suppress("UNUSED_PARAMETER") kind: ContentKind,
+        kind: ContentKind,
     ): List<StreamCandidate> {
         // Size gate: reject opaque huge torrents that hang TorBox/MPV, but allow named
         // multi-file season packs so episode file-select can pull SxxExx out of the pack.
-        val sizedPool = pool.filter { it.isSaneAutoPlaySize(context) }
+        val titled = pool.filter { matchOf(it, context) != ReleaseTitleMatcher.Match.WRONG }
+        // Wrong movies are never played. For shows, if every row disagrees the numbering scheme is
+        // what differs, so the lookup by id is trusted instead.
+        val rightTitle = if (isEpisodeLike(context)) titled.ifEmpty { pool } else titled
+        val sizedPool = rightTitle.filter {
+            it.isSaneAutoPlaySize(context) &&
+                // Half a film, or an archive the player cannot open.
+                (isEpisodeLike(context) || !INCOMPLETE_MOVIE.containsMatchIn(it.tagText(context)))
+        }
         val preferred = normalizePreferredSubtitle(context.preferredSubtitleLanguage)
         val afterLanguage = if (preferred == null) {
             sizedPool
         } else {
             val notExclusive = sizedPool.filter { candidate ->
                 !isExclusiveNonPreferredLocalizationPack(
-                    candidate.releaseText().lowercase(),
+                    candidate.tagText(context),
                     preferred,
                 )
             }
@@ -903,9 +1033,17 @@ internal object StreamScoringEngine {
                 // (dual/multi softpacks often omit it). Ranking uses softsubFit for preferred fit.
                 // Fail-open to notExclusive when every row is only mildly conflicting (origin tags).
                 val nonConflicting = notExclusive.filter { candidate ->
-                    !hasConflictingSubtitleLanguage(candidate.releaseText().lowercase(), preferred)
+                    !hasConflictingSubtitleLanguage(candidate.tagText(context), preferred)
                 }
-                nonConflicting.ifEmpty { notExclusive }
+                nonConflicting.ifEmpty {
+                    // "FRENCH" on an English film is a dub, whether or not it mentions subtitles.
+                    if (kind == ContentKind.ANIME) notExclusive
+                    else notExclusive.filter { candidate ->
+                        val text = candidate.tagText(context)
+                        MULTI_SUBS_REGEX.containsMatchIn(text) || DUAL_AUDIO_REGEX.containsMatchIn(text) ||
+                            textMentionsLanguage(text, preferred)
+                    }
+                }
             }
         }
         // Pre-digital movies: refuse all auto-play until TMDB shows a past digital release.
@@ -999,7 +1137,7 @@ internal object StreamScoringEngine {
 
     private fun StreamCandidate.isKnownUnsupportedDolbyVision(): Boolean {
         val text = searchText().lowercase()
-        return Regex("\\b(?:dolby[ ._-]*vision|dv)\\s*(?:profile\\s*|p\\s*)?8\\.6\\b").containsMatchIn(text)
+        return Regex("\\b(?:dolby[ ._-]*vision|dovi|dv)[ ._-]*(?:(?:profile|p)[ ._-]*)?8[._-]6\\b").containsMatchIn(text)
     }
 
     private fun StreamCandidate.isExcludedResolution(): Boolean =
@@ -1089,4 +1227,18 @@ internal object StreamScoringEngine {
     private val RESCALED_UPSCALE = Regex("(re-?escalad[oa]|riscalat[oa]|upscal(?:e|ed|ing)\\b)")
 
     private const val CACHED_SEEDER_FIT_CEILING = 65
+    private const val CACHED_MOVIE_SEEDER_FIT_CEILING = 50
+    private val INCOMPLETE_MOVIE = Regex("\\bcd[ ._-]?[1-4]\\b|\\.(?:rar|r\\d{2}|zip|7z|iso)\\b")
+    private val HDR_LAYER = Regex("\\bhdr(?:10)?(?:\\+|plus)?(?![a-z0-9])")
+    private val DOLBY_VISION_LAYER = Regex("\\b(?:dolby[ ._-]*vision|dovi|dv)\\b")
+    private const val MOVIE_COMFORT_MAX_GB = 55.0
+    private const val MOVIE_NEVER_PICK_GB = 80.0
+    private const val MOVIE_IDEAL_UHD_GB = 35.0
+    private const val MOVIE_IDEAL_HD_GB = 12.0
+    /** Services whose Korean titles ship with English subtitles even when the name omits it. */
+    private val ENGLISH_SUB_SERVICE = Regex("\\b(nf|netflix|viki|kocowa|dsnp|amzn|hulu|atvp)\\b")
+    private val DUBBED_ONLY = Regex("\\b(dub|dubbed)\\b")
+    private val DISC_SOURCE = Regex("\\b(remux|bdremux|blu-?ray|bluray)\\b")
+    private val WEB_SOURCE = Regex("\\bweb[ ._-]?dl\\b")
+    private val REENCODED_SOURCE = Regex("\\b(web-?rip|hdrip|brrip|bdrip|hdtv|dvdrip)\\b")
 }

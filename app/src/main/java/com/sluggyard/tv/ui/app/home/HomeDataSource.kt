@@ -10,6 +10,7 @@ import com.sluggyard.tv.core.addonprotocol.StremioResponseDecoder
 import com.sluggyard.tv.core.aggregation.HomeCatalogKey
 import com.sluggyard.tv.core.aggregation.ReleaseVisibilityPolicy
 import com.sluggyard.tv.ui.app.data.HomeSettings
+import com.sluggyard.tv.ui.app.streams.ReleasedTitleFilter
 import com.sluggyard.tv.core.logging.ExperimentalDiagnostics
 
 /**
@@ -24,6 +25,7 @@ class HomeDataSource(
     private val gateway: StremioAddonGateway,
     private val settingsSnapshot: suspend () -> HomeSettings = { HomeSettings() },
     private val tmdbCatalogRequests: suspend () -> List<CatalogRequest> = { emptyList() },
+    private val releasedTitles: ReleasedTitleFilter? = null,
 ) {
     suspend fun catalogRequests(excludedCatalogIds: Set<String> = emptySet()): List<CatalogRequest> {
         val settings = settingsSnapshot()
@@ -53,6 +55,15 @@ class HomeDataSource(
                                 is AddonTransportResult.Success -> {
                                     val posters = StremioResponseDecoder.catalogItems(result.value)
                                         .filter { item -> ReleaseVisibilityPolicy.isVisible(item.releaseInfo, settings.hideUnreleased) }
+                                        .let { items ->
+                                            if (!settings.hideUnreleased || releasedTitles == null) items
+                                            else releasedTitles.keepReleased(
+                                                items = items.take(MAX_RELEASE_CHECKED_ITEMS),
+                                                id = { it.id },
+                                                type = { it.type },
+                                                releaseInfo = { it.releaseInfo },
+                                            )
+                                        }
                                         .map { item ->
                                             HomePoster(
                                                 id = item.id,
@@ -105,6 +116,9 @@ class HomeDataSource(
         return mergeHomeCatalogRequests(addonRequests, tmdbRequests)
     }
 }
+
+/** Home shows 32 posters per row; checking a few more leaves the row full after filtering. */
+private const val MAX_RELEASE_CHECKED_ITEMS = 60
 
 class AddonCatalogLoadException(
     addon: ManagedAddon,

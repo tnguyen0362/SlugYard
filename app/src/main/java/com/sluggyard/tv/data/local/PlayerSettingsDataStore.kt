@@ -163,10 +163,13 @@ data class BufferSettings(
 ) {
     companion object {
         const val DEFAULT_MIN_BUFFER_MS = 15_000
-        const val DEFAULT_MAX_BUFFER_MS = 45_000
+        const val DEFAULT_MAX_BUFFER_MS = 120_000
         const val DEFAULT_BUFFER_FOR_PLAYBACK_MS = 5_000
-        const val DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 3_000
-        const val DEFAULT_TARGET_BUFFER_SIZE_MB: Int = 150
+        // 3s was a stall-churn trap: playback resumed on a nearly empty buffer and
+        // re-stalled within seconds, so the cushion never rebuilt. 12s forces a real
+        // cushion before resume — the same pause-and-wait users perform manually.
+        const val DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 12_000
+        const val DEFAULT_TARGET_BUFFER_SIZE_MB: Int = 250
         // Media3 reserves additional bytes for back buffer as a fraction of
         // targetBufferBytes. 15s default keeps peak heap within Fire TV class
         // limits while still covering 3 default 5s seek-back presses.
@@ -598,6 +601,7 @@ class PlayerSettingsDataStore @Inject constructor(
     private val migrationAfterRebufferLoweredDoneKey = booleanPreferencesKey("migration_after_rebuffer_lowered_done")
     private val migrationBackBufferDurationReducedDoneKey = booleanPreferencesKey("migration_back_buffer_duration_reduced_done")
     private val migrationTargetBufferSizeReducedDoneKey = booleanPreferencesKey("migration_target_buffer_size_reduced_done")
+    private val migrationDeepBufferRetunedDoneKey = booleanPreferencesKey("migration_deep_buffer_retuned_done")
 
     init {
         ioScope.launch {
@@ -724,6 +728,29 @@ class PlayerSettingsDataStore @Inject constructor(
                     prefs[targetBufferSizeMbKey] = BufferSettings.DEFAULT_TARGET_BUFFER_SIZE_MB
                 }
                 prefs[migrationTargetBufferSizeReducedDoneKey] = true
+            }
+
+            // Deep-buffer retune: the 45s/3s/150MB combination trapped marginal-throughput
+            // streams in stall churn — playback resumed on a 3s cushion that drained in
+            // seconds, so the buffer never rebuilt. These values have no user-facing
+            // controls in this fork, so any stored value is a migration artifact rather
+            // than a deliberate choice; upgrade every prior default (and null) to the
+            // retuned values.
+            val deepBufferRetuned = prefs[migrationDeepBufferRetunedDoneKey] ?: false
+            if (!deepBufferRetuned) {
+                val currentMax = prefs[maxBufferMsKey]
+                if (currentMax == null || currentMax == 45_000 || currentMax == 30_000) {
+                    prefs[maxBufferMsKey] = BufferSettings.DEFAULT_MAX_BUFFER_MS
+                }
+                val currentAfter = prefs[bufferForPlaybackAfterRebufferMsKey]
+                if (currentAfter == null || currentAfter == 3_000 || currentAfter == 5_000) {
+                    prefs[bufferForPlaybackAfterRebufferMsKey] = BufferSettings.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+                }
+                val currentTarget = prefs[targetBufferSizeMbKey]
+                if (currentTarget == null || currentTarget == 150 || currentTarget == 100 || currentTarget == 125) {
+                    prefs[targetBufferSizeMbKey] = BufferSettings.DEFAULT_TARGET_BUFFER_SIZE_MB
+                }
+                prefs[migrationDeepBufferRetunedDoneKey] = true
             }
 
             val min = prefs[minBufferMsKey]

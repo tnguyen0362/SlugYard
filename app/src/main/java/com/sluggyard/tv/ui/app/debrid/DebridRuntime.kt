@@ -171,6 +171,8 @@ private class TorboxManualResolver(
             url, infoHash,
             filename = selected.displayName().takeIf { it.isNotBlank() },
             videoSizeBytes = selected.size,
+            infoHash = infoHash,
+            fileIndex = fileIndex,
         )
     }
 
@@ -186,8 +188,20 @@ private class TorboxManualResolver(
                     )
                 }
                 if (snap.isReady) return@withTimeoutOrNull true
-                // Files can land slightly before terminal state — treat as ready enough to pick.
-                if (snap.files.isNotEmpty() && (snap.progress ?: 0.0) >= 0.99) {
+                // Files can land slightly before terminal state, but torrent pieces download
+                // non-sequentially: anything below 100% leaves holes scattered through the
+                // file, and playback that starts anyway stalls at every hole mid-stream
+                // (truncated compressed audio frames also decode as static bursts). Only a
+                // fully complete download is safe to play. Progress is normally 0..1; values
+                // above 1 are treated as a 0..100 scale and normalized. The server-side
+                // download_finished flag is authoritative when present.
+                if (snap.files.isNotEmpty() && snap.downloadFinished == true) {
+                    return@withTimeoutOrNull true
+                }
+                val progressFraction = snap.progress?.let { raw ->
+                    if (raw > 1.0) raw / 100.0 else raw
+                }
+                if (snap.files.isNotEmpty() && (progressFraction ?: 0.0) >= 1.0) {
                     return@withTimeoutOrNull true
                 }
                 delay(1_000L)
@@ -245,6 +259,8 @@ private class PremiumizeManualResolver(
             selected.link ?: throw DebridUnavailableException("Premiumize did not return a playable link"), infoHash,
             filename = selected.displayName().takeIf { it.isNotBlank() },
             videoSizeBytes = selected.size,
+            infoHash = infoHash,
+            fileIndex = fileIndex,
         )
     }
 }
@@ -277,6 +293,8 @@ private class RealDebridManualResolver(
             url, infoHash,
             filename = selected.displayName().takeIf { it.isNotBlank() },
             videoSizeBytes = selected.bytes,
+            infoHash = infoHash,
+            fileIndex = fileIndex,
         )
     }
 

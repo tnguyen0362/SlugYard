@@ -24,7 +24,7 @@ internal fun AccountSettings(
     LaunchedEffect(Unit) {
         signedIn = facade.sessions.read() is SupabaseSessionState.Active
     }
-    SettingsGroup("SlugYard account") {
+    SettingsGroup("Account") {
         ValueRow("Status", when (signedIn) { true -> "Signed in"; false -> "Guest"; null -> "Checking" })
         ValueRow("Sync", if (signedIn == true) "Enabled for this profile" else "Available after sign-in")
         if (signedIn == true) {
@@ -38,7 +38,7 @@ internal fun AccountSettings(
         } else if (signedIn == false) {
             ActionRow(
                 "Sign in",
-                "Open the account sign-in screen without changing local profiles.",
+                "Keep your list and progress on every TV. Nothing on this one is lost.",
                 actionLabel = "Open",
                 onClick = onOpenAuth,
             )
@@ -52,8 +52,8 @@ internal fun ProfilesSettings(state: ProfileState, onOpenProfiles: () -> Unit) {
         ValueRow("Active profile", state.activeProfile.name)
         ValueRow("Profiles on this device", state.profiles.size.toString())
         ActionRow(
-            "Open Profiles",
-            "Choose, create, rename, or remove a profile.",
+            "Manage profiles",
+            "Switch, add, rename or remove.",
             onClick = onOpenProfiles,
         )
     }
@@ -69,18 +69,18 @@ internal fun LayoutSettings(
 ) {
     val scope = rememberCoroutineScope()
     val landscapeExpand by facade.layoutPreferences.modernLandscapePostersEnabled.collectAsState(initial = true)
-    SettingsGroup("Home and navigation") {
+    SettingsGroup("Home") {
         ToggleRow(
             "Hide unreleased titles",
-            "Hides Home catalog rows whose addon release date is still in the future. Does not block Play — that uses the separate digital-release gate.",
+            "Only show movies and shows you can watch at home now. Hides upcoming titles and movies still in cinemas.",
             homeSettings.hideUnreleased,
             onHideUnreleasedChanged,
         )
         ToggleRow(
-            "Landscape posters on focus",
-            "When off, Home cards stay portrait (no landscape expand).",
+            "Open posters to landscape",
+            "Highlighted posters widen to show their artwork.",
             landscapeExpand,
         ) { enabled -> scope.launch { facade.layoutPreferences.setModernLandscapePostersEnabled(enabled) } }
-        ToggleRow("Remember active profile", "Open the last selected profile automatically.", profileState.rememberLastProfile, onRememberProfileChanged)
+        ToggleRow("Remember profile", "Starts on the last profile used.", profileState.rememberLastProfile, onRememberProfileChanged)
     }
 }

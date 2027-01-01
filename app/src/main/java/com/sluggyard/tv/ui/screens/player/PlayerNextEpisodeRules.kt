@@ -22,8 +22,9 @@ object PlayerNextEpisodeRules {
 
     /**
      * Catalogs are not consistent about the label used for episodic content.
-     * Anime in particular arrives as `anime` on the initial route and as
-     * `series` after a source handoff. Keep both paths eligible for Up Next.
+     * Anime arrives as `anime`, Trakt as `show`, and a source handoff as
+     * `series`. Any of those must stay eligible for Up Next — a narrower set
+     * clears the successor and the end-of-episode prompt never arms.
      */
     fun isSeriesLikeContentType(type: String?): Boolean =
         type?.trim()?.lowercase() in SERIES_LIKE_CONTENT_TYPES
@@ -58,9 +59,28 @@ object PlayerNextEpisodeRules {
         if (ordered.isEmpty()) return null
 
         indexOfCurrentEpisode(ordered, currentSeason, currentEpisode, currentVideoId)
-            ?.let { idx -> return ordered.getOrNull(idx + 1) }
+            ?.let { idx ->
+                val next = ordered.getOrNull(idx + 1) ?: return null
+                // Specials sort first. Finishing the last one must not start the show over at S1 E1.
+                val leavesSpecials = ordered[idx].season == 0 && next.season != 0
+                return next.takeUnless { leavesSpecials }
+            }
 
         return null
+    }
+
+    /**
+     * The number viewers and file names use for [video]: its place in its own season. Catalog
+     * numbers can run across the whole show (S2 E21 for the ninth episode of season 2).
+     */
+    fun seasonLocalEpisode(videos: List<Video>, video: Video): Int? {
+        val raw = video.episode ?: return null
+        parseSeasonEpisodeFromVideoId(video.id)
+            ?.takeIf { video.season == null || it.first == video.season }
+            ?.let { return it.second }
+        val season = video.season?.takeIf { it > 0 } ?: return raw
+        val numbers = videos.filter { it.season == season }.mapNotNull { it.episode }
+        return if (seasonEpisodeLooksSeriesAbsolute(numbers)) raw - numbers.min() + 1 else raw
     }
 
     /**
@@ -103,7 +123,9 @@ object PlayerNextEpisodeRules {
         thresholdPercent: Float,
         thresholdMinutesBeforeEnd: Float
     ): Boolean {
-        val outros = skipIntervals.filter { isOutroLikeType(it.type) }
+        val outros = skipIntervals.filter {
+            isOutroLikeType(it.type) && SkipSegmentRules.isPlausible(it, durationMs)
+        }
 
         if (outros.isNotEmpty()) {
             // Duration is not required for the outro-start path: skip intervals are already
@@ -171,6 +193,96 @@ object PlayerNextEpisodeRules {
     fun hasEpisodeAired(raw: String?, clock: Clock = Clock.systemDefaultZone()): Boolean {
         val aired = parseEpisodeReleaseDate(raw) ?: return true
         return !aired.isAfter(LocalDate.now(clock))
+    }
+
+    /**
+     * libmpv is started with `keep-open=yes`, so EOF pauses on the last frame and
+     * sets `eof-reached`. `time-pos` is often unavailable at that moment. Progress
+     * is sampled once a second, and a 500ms "near duration" window can fall
+     * between samples. Missing both signals leaves [playback ended] false, so the
+     * end-of-episode prompt never appears.
+     *
+     * A missing `time-pos` counts as the end only when we had already ended, or
+     * the last real position was inside one poll of the end. `eof-reached`
+     * counts only when that playhead is also within [MPV_EOF_NEAR_END_MS] of a
+     * known duration. keep-open leaves the flag set across a new load, and a
+     * debrid link that dies mid-file sets it too; neither is a finished watch
+     * when the playhead was just cleared or is still far from the end.
+     * A seek backward clears a latched end.
+     */
+    fun resolveMpvPlaybackEnded(
+        eofReached: Boolean,
+        timePosMs: Long?,
+        durationMs: Long,
+        wasEnded: Boolean,
+        lastTimePosMs: Long,
+    ): Boolean {
+        // A backward seek wins over a stale eof-reached flag. libmpv clears that
+        // flag on seek, but the next progress sample can still observe the old
+        // flag together with the new time-pos.
+        val seekedBack = timePosMs != null &&
+            lastTimePosMs > 0L &&
+            timePosMs + MPV_SEEK_BACK_RESET_MS < lastTimePosMs
+        if (seekedBack) return false
+        if (eofReached) return mpvPlayheadNearEnd(timePosMs, lastTimePosMs, durationMs)
+        if (timePosMs == null) {
+            if (wasEnded) return true
+            if (durationMs <= 0L || lastTimePosMs <= 0L) return false
+            val gapMs = durationMs - lastTimePosMs
+            return gapMs in 0L..(MPV_ENDED_TOLERANCE_MS + MPV_PROGRESS_POLL_MS)
+        }
+        if (durationMs <= 0L) return wasEnded
+        return timePosMs >= durationMs - MPV_ENDED_TOLERANCE_MS
+    }
+
+    /**
+     * True when the current or last reported playhead is inside the container-slack
+     * window before [durationMs]. A zero last position (cleared for a new load)
+     * is not near the end.
+     */
+    fun mpvPlayheadNearEnd(timePosMs: Long?, lastTimePosMs: Long, durationMs: Long): Boolean {
+        if (durationMs <= 0L) return false
+        val positionMs = timePosMs ?: lastTimePosMs.takeIf { it > 0L } ?: return false
+        val gapMs = durationMs - positionMs
+        return gapMs in 0L..MPV_EOF_NEAR_END_MS
+    }
+
+    /**
+     * The player catalog fetch and the Details episode list are separate. Adopt
+     * the Details list only when it can name a successor and the list already
+     * loaded cannot — otherwise a later, richer catalog pass would be thrown away.
+     */
+    fun shouldAdoptSuppliedEpisodeList(
+        currentVideos: List<Video>,
+        suppliedVideos: List<Video>,
+        currentSeason: Int?,
+        currentEpisode: Int?,
+        currentVideoId: String?,
+    ): Boolean {
+        val episode = currentEpisode ?: return false
+        if (suppliedVideos.isEmpty()) return false
+        if (resolveNextEpisode(currentVideos, currentSeason, episode, currentVideoId) != null) {
+            return false
+        }
+        return resolveNextEpisode(suppliedVideos, currentSeason, episode, currentVideoId) != null
+    }
+
+    /**
+     * A catalog pass that cannot name a successor must not wipe a list that can.
+     * Details rows and the addon meta fetch finish in either order.
+     */
+    fun shouldReplaceEpisodeList(
+        currentVideos: List<Video>,
+        incomingVideos: List<Video>,
+        currentSeason: Int?,
+        currentEpisode: Int?,
+        currentVideoId: String?,
+    ): Boolean {
+        val episode = currentEpisode ?: return true
+        if (resolveNextEpisode(currentVideos, currentSeason, episode, currentVideoId) == null) {
+            return true
+        }
+        return resolveNextEpisode(incomingVideos, currentSeason, episode, currentVideoId) != null
     }
 
     private fun orderedVideos(videos: List<Video>): List<Video> =
@@ -256,9 +368,36 @@ object PlayerNextEpisodeRules {
 
     val OUTRO_SEGMENT_TYPES = setOf("outro", "ed", "mixed-ed", "credits", "ending")
 
-    private val SERIES_LIKE_CONTENT_TYPES = setOf("series", "tv", "anime", "other")
-
     const val POST_OUTRO_AUTOPLAY_GAP_MS = 5_000L
 
     const val END_OF_VIDEO_EPSILON_MS = 1_000L
+
+    /** Positional EOF window. One MPV progress poll is [MPV_PROGRESS_POLL_MS]. */
+    const val MPV_ENDED_TOLERANCE_MS = 500L
+
+    /** Steady-state libmpv progress poll. Must match the playback sampler. */
+    const val MPV_PROGRESS_POLL_MS = 1_000L
+
+    /** A backward jump at least this large is a seek, not EOF jitter. */
+    const val MPV_SEEK_BACK_RESET_MS = 5_000L
+
+    /**
+     * How far before a known duration `eof-reached` still means the file finished.
+     * Container duration often outlasts the last frame by a few seconds. A dead
+     * debrid link or a stale flag from the previous file is much farther away.
+     */
+    const val MPV_EOF_NEAR_END_MS = 15_000L
+
+    private val SERIES_LIKE_CONTENT_TYPES = setOf(
+        "series",
+        "tv",
+        "show",
+        "shows",
+        "tvshow",
+        "tvshows",
+        "anime",
+        "episode",
+        "episodes",
+        "other",
+    )
 }

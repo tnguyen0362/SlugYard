@@ -3,6 +3,7 @@ package com.sluggyard.tv.ui.app.streams
 import android.util.Log
 import com.sluggyard.tv.BuildConfig
 import com.sluggyard.tv.data.remote.api.TmdbApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.LinkedHashMap
@@ -35,10 +36,45 @@ class DigitalReleaseLookup(
             size > MAX_CACHE_SIZE
     }
 
+    private val yearCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /** Release year seen by a previous [movieStatus] lookup for this movie; no I/O. */
+    fun cachedReleaseYear(contentId: String?): Int? = cacheKey(contentId)?.let(yearCache::get)
+
+    /** Movie status already learned for this id; no I/O. */
+    fun cachedMovieStatus(contentId: String?): DigitalReleasePolicy.Status? = cacheKey(contentId)?.let(::getCached)
+
+    private fun rememberYear(key: String, releaseDate: String?) {
+        releaseDate?.take(4)?.toIntOrNull()?.let { yearCache[key] = it }
+    }
+
+    /**
+     * Adds what is already known about the requested title, so a release can be checked against it:
+     * the movie's year and release status, or the episode being asked for. No I/O.
+     */
+    internal fun describe(
+        context: StreamScoringEngine.Context,
+        contentId: String,
+        season: Int? = null,
+        episode: Int? = null,
+        fallbackYear: Int? = null,
+    ): StreamScoringEngine.Context {
+        val fromId = cacheKey(contentId)?.let { parseEpisodeCoordinate(contentId) }
+        return context.copy(
+            releaseYear = context.releaseYear ?: cachedReleaseYear(contentId) ?: fallbackYear,
+            language = context.language ?: cachedOriginalLanguage(contentId),
+            digitalReleaseStatus = context.digitalReleaseStatus
+                ?: if (fromId == null) cacheKey(contentId)?.let(::getCached) else null,
+            season = fromId?.first ?: season,
+            episode = fromId?.second ?: episode,
+        )
+    }
+
     /** Drops all cached rows (called on OS memory pressure; rebuilt on next lookup). */
     fun clear() = synchronized(cacheLock) {
         cache.clear()
         languageCache.clear()
+        yearCache.clear()
     }
 
     /** Original language seen by a previous [movieStatus] lookup for this id; no I/O. */
@@ -78,6 +114,7 @@ class DigitalReleaseLookup(
             }
             getCached(cacheKey)?.let {
                 Log.i(TAG, "cache hit key=$cacheKey status=$it type=$type")
+                if (!series) ensureYear(baseCacheKey, contentId)
                 return@withContext it
             }
 
@@ -91,12 +128,29 @@ class DigitalReleaseLookup(
                     lookupByImdb(imdb, series, episode)
                 }
             }
+                // A caller's timeout is not an answer; swallowing it cached UNKNOWN for the session.
+                .onFailure { if (it is CancellationException) throw it }
                 .onFailure { Log.w(TAG, "digital-release lookup failed for $cacheKey: ${it.message}") }
                 .getOrDefault(DigitalReleasePolicy.Status.UNKNOWN)
             Log.i(TAG, "resolved key=$cacheKey status=$status type=$type id=$contentId")
-            putCached(cacheKey, status)
+            // UNKNOWN is usually a network failure: retry next time instead of failing open all session.
+            if (status != DigitalReleasePolicy.Status.UNKNOWN) putCached(cacheKey, status)
+            if (!series) ensureYear(baseCacheKey, contentId)
             status
         }
+
+    /** IMDb lookups learn the year on the way; TMDB ids need one more call. Never fails the caller. */
+    private suspend fun ensureYear(key: String, contentId: String?) {
+        if (yearCache[key] != null) return
+        val tmdbId = parseTmdbId(contentId) ?: return
+        try {
+            rememberYear(key, tmdbApi.getMovieDetails(tmdbId, apiKey).body()?.releaseDate)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Log.w(TAG, "release year lookup failed for $key: ${failure.message}")
+        }
+    }
 
     private suspend fun lookupByImdb(
         imdbId: String,
@@ -109,7 +163,11 @@ class DigitalReleaseLookup(
         // through tv_results or the movie lookup will 404 / fail open.
         val results = if (series) find.body()?.tvResults else find.body()?.movieResults
         val hit = results?.firstOrNull() ?: return DigitalReleasePolicy.Status.UNKNOWN
-        putLanguage(imdbId, hit.originalLanguage)
+        // Screens may hold either id for the same title.
+        for (key in listOf(imdbId, "tmdb:${hit.id}")) {
+            putLanguage(key, hit.originalLanguage)
+            if (!series) rememberYear(key, hit.releaseDate)
+        }
         val tmdbId = hit.id
         return lookupByTmdbId(tmdbId, series, episode)
     }

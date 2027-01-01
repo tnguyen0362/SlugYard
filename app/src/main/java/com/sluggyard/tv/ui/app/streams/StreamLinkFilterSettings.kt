@@ -7,7 +7,7 @@ package com.sluggyard.tv.ui.app.streams
 data class StreamLinkFilterSettings(
     val maxResolution: StreamLinkMaxResolution = StreamLinkMaxResolution.UHD_4K,
     /** Null = Unlimited. */
-    val maxSizeGb: Int? = 15,
+    val maxSizeGb: Int? = 85,
     val allowRemux: Boolean = true,
     val allowDolbyVision: Boolean = true,
     val codec: StreamLinkCodecFilter = StreamLinkCodecFilter.ANY,
@@ -26,6 +26,6 @@ enum class StreamLinkCodecFilter(val label: String) {
     AV1("AV1"),
 }
 
-val StreamLinkSizeGbOptions: List<Int?> = listOf(null, 5, 10, 15, 20, 30, 50)
+val StreamLinkSizeGbOptions: List<Int?> = listOf(null, 5, 10, 15, 20, 30, 50, 85)
 
 fun Int?.sizeGbLabel(): String = this?.let { "$it GB" } ?: "Unlimited"

@@ -39,6 +39,7 @@ data class TorboxTorrentSnapshot(
     val files: List<TorboxFile>,
     val downloadState: String?,
     val progress: Double?,
+    val downloadFinished: Boolean? = null,
 ) {
     val isReady: Boolean
         get() {
@@ -245,12 +246,15 @@ internal object TorboxResponseDecoder {
             .firstNotNullOfOrNull { key ->
                 (data[key] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
             }
+        val downloadFinished = (data["download_finished"] as? JsonPrimitive)?.contentOrNull
+            ?.let { it.equals("true", ignoreCase = true) || it == "1" }
         return TorboxResult.Success(
             TorboxTorrentSnapshot(
                 id = id,
                 files = files,
                 downloadState = state,
                 progress = progress,
+                downloadFinished = downloadFinished,
             ),
         )
     }

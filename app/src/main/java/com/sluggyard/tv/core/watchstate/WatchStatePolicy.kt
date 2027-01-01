@@ -3,8 +3,11 @@ package com.sluggyard.tv.core.watchstate
 import java.time.LocalDate
 
 const val STARTED_PROGRESS_FRACTION = 0.02
-/** Completion = 98% (shared constant tree). Reaching this ends the mid-stream row for that title. */
-const val COMPLETED_PROGRESS_FRACTION = 0.98
+/** Finished for any title. Reaching this ends the mid-stream row and advances to the next episode. */
+const val COMPLETED_PROGRESS_FRACTION = 0.95
+/** Finished already at this fraction when only the credits ([CREDITS_REMAINING_MS]) are left. */
+const val COMPLETED_IN_CREDITS_FRACTION = 0.90
+const val CREDITS_REMAINING_MS = 3 * 60_000L
 const val PASSIVE_COMPLETION_SEED_FRACTION = 0.98
 
 /**
@@ -50,12 +53,21 @@ object WatchStatePolicy {
     fun isStartedButIncomplete(positionMs: Long, durationMs: Long): Boolean {
         if (durationMs <= 0L) return false
         val fraction = positionMs.toDouble() / durationMs
-        if (isCompleted(fraction)) return false
+        if (isCompleted(fraction, durationMs)) return false
         return fraction >= STARTED_PROGRESS_FRACTION || positionMs >= STARTED_MIN_POSITION_MS
     }
 
-    fun isCompleted(progressFraction: Double?): Boolean =
-        progressFraction != null && progressFraction >= COMPLETED_PROGRESS_FRACTION
+    /**
+     * The one definition of "finished", used by the player, Continue Watching, Details and sync.
+     * Two different cut-offs used to leave a title both watched and resumable a minute from its end.
+     */
+    fun isCompleted(progressFraction: Double?, durationMs: Long = 0L): Boolean {
+        if (progressFraction == null) return false
+        if (progressFraction >= COMPLETED_PROGRESS_FRACTION) return true
+        return durationMs > 0L &&
+            progressFraction >= COMPLETED_IN_CREDITS_FRACTION &&
+            (1.0 - progressFraction) * durationMs <= CREDITS_REMAINING_MS
+    }
 
     fun isTrustedPassiveCompletionSeed(progressFraction: Double?): Boolean =
         progressFraction != null && progressFraction >= PASSIVE_COMPLETION_SEED_FRACTION

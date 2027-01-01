@@ -21,7 +21,11 @@ object PlayerMetaLookup {
             ?: return null
         val id = parentId?.takeIf { it.isNotBlank() }
             ?: contentId?.takeIf { it.isNotBlank() }?.let { rawId ->
-                if (type.trim().lowercase() in SERIES_TYPES) normalizeSeriesMetaId(rawId) else rawId
+                if (PlayerNextEpisodeRules.isSeriesLikeContentType(type)) {
+                    normalizeSeriesMetaId(rawId)
+                } else {
+                    rawId
+                }
             }
             ?: return null
         return Lookup(id = id, type = type)
@@ -31,19 +35,19 @@ object PlayerMetaLookup {
      * Episode-shaped IMDb ids (`tt1234567:1:2`) collapse to the series root so
      * catalog meta returns the full video list.
      */
-    fun normalizeSeriesMetaId(id: String): String {
-        val parts = id.trim().split(':')
-        val season = parts.getOrNull(parts.lastIndex - 1)?.toIntOrNull()
-        val episode = parts.lastOrNull()?.toIntOrNull()
-        if (parts.size >= 3 && season != null && season >= 0 && episode != null && episode > 0
-        ) {
-            // Stremio episode ids commonly use `seriesId:season:episode`.
-            // Collapse any provider prefix (IMDb, Kitsu, MAL, etc.) so the
-            // metadata request returns the complete episode list.
-            return parts.dropLast(2).joinToString(":")
-        }
-        return id
-    }
+    fun normalizeSeriesMetaId(id: String): String = com.sluggyard.tv.core.watchstate.seriesContentId(id)
 
-    private val SERIES_TYPES = setOf("series", "tv", "anime", "other")
+    /**
+     * Addon meta endpoints speak `series`, `tv`, and `anime`. Shelf labels such
+     * as `show` and `tvshow` still need that request, or the episode list 404s.
+     */
+    fun catalogType(type: String?): String {
+        val normalized = type?.trim()?.lowercase().orEmpty()
+        return when (normalized) {
+            "tv", "tvshow", "tvshows" -> "tv"
+            "anime" -> "anime"
+            "movie", "movies", "film", "films" -> "movie"
+            else -> if (PlayerNextEpisodeRules.isSeriesLikeContentType(normalized)) "series" else normalized
+        }
+    }
 }

@@ -37,7 +37,6 @@ internal fun PlayerRuntimeController.attemptStartupRecovery(
 
     handleParsingErrorFallback(error)
 
-    val paused = userPausedManually
     val attempt = startupRetryCount
     startupRetryCount++
 
@@ -61,7 +60,7 @@ internal fun PlayerRuntimeController.attemptStartupRecovery(
         delay(RETRY_DELAY_MS)
 
         releasePlayer(flushPlaybackState = false)
-        initializePlayer(currentStreamUrl, currentHeaders, startPaused = paused)
+        initializePlayer(currentStreamUrl, currentHeaders, startPaused = userPausedManually)
     }
     return true
 }
@@ -248,7 +247,6 @@ internal fun PlayerRuntimeController.attemptAutoRetry(
 
     handleParsingErrorFallback(error)
 
-    val paused = userPausedManually
     val attempt = errorRetryCount
     errorRetryCount++
 
@@ -272,6 +270,8 @@ internal fun PlayerRuntimeController.attemptAutoRetry(
         }
 
         delay(RETRY_DELAY_MS)
+        // Retrying before Wi-Fi is back only spends the attempts.
+        awaitNetwork()
 
         if (isFirstAttempt && !error.errorCode.isCorruptStateError()) {
             // Lightweight recovery: re-prepare the same source without destroying the player.
@@ -282,13 +282,13 @@ internal fun PlayerRuntimeController.attemptAutoRetry(
                     player.seekTo((savedPosition - 1).coerceAtLeast(0L))
                 }
                 player.prepare()
-                player.playWhenReady = !paused
+                player.playWhenReady = !userPausedManually
             } else {
                 releasePlayer(flushPlaybackState = false)
                 if (savedPosition > 0L) {
                     _uiState.update { it.copy(pendingSeekPosition = savedPosition) }
                 }
-                initializePlayer(currentStreamUrl, currentHeaders, startPaused = paused)
+                initializePlayer(currentStreamUrl, currentHeaders, startPaused = userPausedManually)
             }
         } else {
             // Full teardown — clears any corrupt decoder/internal state.
@@ -296,7 +296,7 @@ internal fun PlayerRuntimeController.attemptAutoRetry(
             if (savedPosition > 0L) {
                 _uiState.update { it.copy(pendingSeekPosition = savedPosition) }
             }
-            initializePlayer(currentStreamUrl, currentHeaders, startPaused = paused)
+            initializePlayer(currentStreamUrl, currentHeaders, startPaused = userPausedManually)
         }
     }
     return true
@@ -309,6 +309,11 @@ internal fun PlayerRuntimeController.attemptAutoRetry(
 internal fun PlayerRuntimeController.resetErrorRetryState() {
     startupRetryCount = 0
     errorRetryCount = 0
+    // Stable playback after a relink means the fresh link genuinely works, so a
+    // later independent expiry earns fresh attempts. Rapid-fire deaths never reach
+    // this reset, so eviction flapping still hits the relink cap. The dead-URL set
+    // is deliberately NOT cleared — it is the hard guard against same-link loops.
+    streamRelinkAttempts = 0
     pendingAudioPcmFallbackRebuild = false
     errorRetryJob?.cancel()
     errorRetryJob = null
@@ -368,7 +373,6 @@ internal fun PlayerRuntimeController.tryAudioTrackPcmFallback(
 
     val player = _exoPlayer ?: return false
     val savedPosition = player.currentPosition.takeIf { it > 0L } ?: 0L
-    val paused = userPausedManually
 
     Log.d(PlayerRuntimeController.TAG, "Audio track init failed (5001) — rebuilding player with PCM forcing, position=${savedPosition}ms")
     showRecoveryOverlay()
@@ -379,7 +383,7 @@ internal fun PlayerRuntimeController.tryAudioTrackPcmFallback(
         if (savedPosition > 0L) {
             _uiState.update { it.copy(pendingSeekPosition = savedPosition) }
         }
-        initializePlayer(currentStreamUrl, currentHeaders, startPaused = paused)
+        initializePlayer(currentStreamUrl, currentHeaders, startPaused = userPausedManually)
     }
 
     return true
@@ -408,7 +412,6 @@ internal fun PlayerRuntimeController.tryDv7HevcFallback(
     hasTriedDv7HevcFallback = true
     forceDv7ToHevc = true
 
-    val paused = userPausedManually
     val savedPosition = _exoPlayer?.currentPosition?.takeIf { it > 0L } ?: 0L
 
     Log.d(
@@ -426,7 +429,7 @@ internal fun PlayerRuntimeController.tryDv7HevcFallback(
         if (savedPosition > 0L) {
             _uiState.update { it.copy(pendingSeekPosition = savedPosition) }
         }
-        initializePlayer(currentStreamUrl, currentHeaders, startPaused = paused)
+        initializePlayer(currentStreamUrl, currentHeaders, startPaused = userPausedManually)
     }
     return true
 }
@@ -458,4 +461,146 @@ private fun Int.isCorruptStateError(): Boolean {
         this == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
         this == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
         this == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
+}
+// ---------------------------------------------------------------------------
+// Mid-playback debrid link relinking
+// ---------------------------------------------------------------------------
+
+private const val MAX_STREAM_RELINK_ATTEMPTS = 3
+private val RELINKABLE_HTTP_CODES = setOf(401, 403, 404, 410)
+
+private fun String.isLoopbackHost(): Boolean {
+    val host = runCatching { android.net.Uri.parse(this).host?.lowercase() }.getOrNull() ?: return false
+    return host == "localhost" || host == "127.0.0.1" || host == "::1" || host?.startsWith("127.") == true
+}
+
+/**
+ * Re-resolve a fresh debrid URL when the current link dies mid-playback with
+ * HTTP 401/403/404/410. Debrid signed URLs expire on their own schedule (TorBox
+ * edge nodes also drop cached torrents mid-stream), and the loader treats those
+ * codes as permanently fatal — so without this the user is dumped onto an error
+ * screen for a failure one silent re-resolve would have hidden completely.
+ *
+ * Only applies to debrid-backed torrent playback: [PlayerRuntimeController.currentInfoHash]
+ * must be set and the playing URL must be a remote HTTP link (not the TorrServer
+ * loopback URL used for direct torrent streaming). Re-resolution is cache-bypassing
+ * and cheap while the torrent stays cached server-side; once the provider has
+ * evicted it, resolution fails fast and the original error surfaces instead.
+ *
+ * Attempts are capped per stream (reset in [beginHttpSourceStream] when the user
+ * picks a new source) so partial eviction cannot flap forever.
+ *
+ * Returns true if recovery was started and the error should not surface yet.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun PlayerRuntimeController.handleStreamLinkRelink(
+    error: PlaybackException,
+    crashPosition: Long,
+    detailedError: String
+): Boolean {
+    val responseException = error.findInvalidResponseCodeException() ?: return false
+    if (responseException.responseCode !in RELINKABLE_HTTP_CODES) return false
+    if (streamRelinkAttempts >= MAX_STREAM_RELINK_ATTEMPTS) return false
+    val infoHash = currentInfoHash?.takeIf { it.isNotBlank() } ?: return false
+    val deadUrl = currentStreamUrl
+    if (!deadUrl.startsWith("http", ignoreCase = true) || deadUrl.isLoopbackHost()) return false
+    // A relinked link that dies again at the exact same URL would loop; the provider
+    // mints fresh signed URLs per request, so bail if we already relinked this one.
+    if (deadUrl in relinkedDeadStreamUrls) return false
+
+    streamRelinkAttempts++
+    val attempt = streamRelinkAttempts
+    val fileIdx = currentFileIdx ?: _uiState.value.currentStreamFileIdx
+    val filename = currentFilename
+    val season = currentSeason
+    val episode = currentEpisode
+    val trackers = currentTorrentSources ?: navigationArgs.torrentTrackers
+
+    Log.w(
+        PlayerRuntimeController.TAG,
+        "Debrid link died mid-playback (HTTP ${responseException.responseCode}) — " +
+            "relink attempt $attempt/$MAX_STREAM_RELINK_ATTEMPTS at position=${crashPosition}ms " +
+            "hash=${infoHash.take(12)}"
+    )
+
+    relinkedDeadStreamUrls += deadUrl
+    streamRelinkJob?.cancel()
+    val generation = ++playbackRecoveryGeneration
+    streamRelinkJob = scope.launch {
+        _uiState.update {
+            it.copy(
+                error = null,
+                isBuffering = true,
+                showLoadingOverlay = true,
+                loadingMessage = context.getString(R.string.player_loading_relinking),
+                showPauseOverlay = false
+            )
+        }
+
+        awaitNetwork()
+        val result = runCatching {
+            directDebridResolver.relinkPlaybackStream(
+                infoHash = infoHash,
+                fileIdx = fileIdx,
+                filename = filename,
+                season = season,
+                episode = episode,
+                trackers = trackers,
+            )
+        }.getOrNull()
+
+        if (playbackRecoveryGeneration != generation) return@launch
+
+        val success = result as? com.sluggyard.tv.core.debrid.DirectDebridResolveResult.Success
+        val freshUrl = success?.url?.takeIf { it.isNotBlank() }
+
+        if (freshUrl == null) {
+            Log.w(
+                PlayerRuntimeController.TAG,
+                "Relink failed ($result) — surfacing original error"
+            )
+            _uiState.update {
+                it.copy(
+                    error = detailedError,
+                    showLoadingOverlay = false,
+                    isBuffering = false,
+                    showPauseOverlay = false
+                )
+            }
+            return@launch
+        }
+
+        Log.i(
+            PlayerRuntimeController.TAG,
+            "Relinked stream OK — restarting at position=${crashPosition}ms " +
+                "sameUrl=${freshUrl == deadUrl}"
+        )
+        currentStreamUrl = freshUrl
+        success.filename?.takeIf { it.isNotBlank() }?.let { currentFilename = it }
+        _uiState.update {
+            it.copy(
+                currentStreamUrl = freshUrl,
+                pendingSeekPosition = crashPosition.takeIf { p -> p > 0L }
+            )
+        }
+        try {
+            releasePlayer(flushPlaybackState = false)
+            initializePlayer(
+                url = freshUrl,
+                headers = currentHeaders,
+                allowEngineFailover = false,
+                startPaused = userPausedManually
+            )
+        } catch (t: Throwable) {
+            Log.e(PlayerRuntimeController.TAG, "Player reinitialize after relink failed", t)
+            _uiState.update {
+                it.copy(
+                    error = detailedError,
+                    showLoadingOverlay = false,
+                    isBuffering = false
+                )
+            }
+        }
+    }
+    return true
 }

@@ -1,7 +1,6 @@
 package com.sluggyard.tv.ui.app.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -12,15 +11,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,18 +47,22 @@ import com.sluggyard.tv.core.logging.ExperimentalDiagnostics
 
 @Composable
 internal fun SettingsGroup(title: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             title,
-            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(start = 14.dp),
+            style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
-            color = SlugYardPalette.OnCanvas,
+            color = SlugYardPalette.OnCanvasMuted,
         )
-        Column { content() }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) { content() }
     }
 }
 
-/** Flat row shell shared by settings controls. Soft-rect focus ring + elevated surface. */
+private fun mutedRowColor(focused: Boolean): Color =
+    if (focused) SlugYardPalette.OnFocusMuted else SlugYardPalette.OnCanvasMuted
+
+/** Flat row shell shared by settings controls. The focused row turns solid white. */
 @Composable
 private fun SettingsRowShell(
     onClick: (() -> Unit)?,
@@ -79,14 +85,7 @@ private fun SettingsRowShell(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .background(if (focused) Color.White.copy(alpha = 0.08f) else Color.Transparent, shape)
-                .then(
-                    if (focused) {
-                        Modifier.border(SlugYardTvMetrics.FocusRingWidth, SlugYardPalette.FocusRing, shape)
-                    } else {
-                        Modifier
-                    },
-                )
+                .background(if (focused) SlugYardPalette.FocusRing else Color.Transparent, shape)
                 .then(
                     if (onClick != null) {
                         Modifier.clickable(
@@ -113,16 +112,13 @@ private fun SettingsRowShell(
                         }
                     } ?: Modifier,
                 )
-                .padding(horizontal = 14.dp, vertical = 16.dp),
+                .heightIn(min = 52.dp)
+                .padding(horizontal = 14.dp, vertical = 9.dp),
         ) {
-            content()
+            CompositionLocalProvider(
+                LocalContentColor provides if (focused) SlugYardPalette.OnFocus else SlugYardPalette.OnCanvas,
+            ) { content() }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(SlugYardPalette.Divider.copy(alpha = 0.85f)),
-        )
     }
 }
 
@@ -145,18 +141,18 @@ internal fun ToggleRow(
         interaction = interaction,
         contentDescription = "$title. $description. ${if (checked) "On" else "Off"}.",
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 description,
                 style = MaterialTheme.typography.bodyMedium,
-                color = SlugYardPalette.OnCanvasMuted,
+                color = mutedRowColor(focused),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -189,8 +185,8 @@ internal fun ValueRow(title: String, value: String) {
     ) {
         Text(
             title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Medium,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -199,8 +195,8 @@ internal fun ValueRow(title: String, value: String) {
         Text(
             value,
             style = MaterialTheme.typography.bodyMedium,
-            color = SlugYardPalette.OnCanvasMuted,
-            modifier = Modifier.weight(1f, fill = false),
+            color = mutedRowColor(focused),
+            modifier = Modifier.widthIn(max = 300.dp),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -224,28 +220,30 @@ internal fun ActionRow(
         contentDescription = "$title. $description. $actionLabel",
         modifier = modifier,
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = SlugYardPalette.OnCanvasMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (description.isNotBlank()) {
+                Text(
+                    description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = mutedRowColor(focused),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Spacer(Modifier.width(16.dp))
         Text(
             actionLabel,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
-            color = if (focused) SlugYardPalette.Accent else SlugYardPalette.OnCanvasMuted,
+            color = mutedRowColor(focused),
         )
     }
 }
@@ -260,7 +258,7 @@ internal fun CycleRow(
 ) {
     var showPicker by remember { mutableStateOf(false) }
 
-    ActionRow(title, valueLabel(value)) { showPicker = true }
+    ActionRow(title, description = "", actionLabel = valueLabel(value)) { showPicker = true }
 
     if (showPicker) {
         SettingsValuePicker(

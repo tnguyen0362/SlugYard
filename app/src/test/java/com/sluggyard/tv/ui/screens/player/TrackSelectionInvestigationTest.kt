@@ -191,7 +191,8 @@ class TrackSelectionInvestigationTest {
             null,
             0L, // startTimeUs
             4_000_000L, // endTimeUs (4 seconds duration)
-            0L // chunkIndex
+            0L, // chunkIndex
+            null // steeredPathwayId
         ) {
             override fun isLoadCompleted(): Boolean = true
             override fun cancelLoad() {}

@@ -703,7 +703,9 @@ private fun PlayerRuntimeController.applyResumeToActivePlayer() {
  */
 internal fun PlayerRuntimeController.fetchSkipIntervals(id: String?, season: Int?, episode: Int?) {
     if (!skipIntroEnabled) return
-    val effectiveId = (id?.takeIf { it.isNotBlank() } ?: currentVideoId ?: contentId) ?: return
+    // A show opened from a TMDB row keeps a tmdb: parent id, which no skip service knows. Use
+    // whichever of our ids one of them does.
+    val effectiveId = pickSkipLookupId(listOf(id, currentVideoId, parentId, contentId)) ?: return
     val lookupId = normalizeSkipLookupId(effectiveId)
     val cacheKey = "$lookupId:${season ?: 0}:${episode ?: 0}"
     if (skipIntroFetchedKey == cacheKey || skipIntroInFlightKey == cacheKey) return
@@ -718,7 +720,10 @@ internal fun PlayerRuntimeController.fetchSkipIntervals(id: String?, season: Int
 }
 
 private fun PlayerRuntimeController.completeSkipLookup(cacheKey: String, result: List<SkipInterval>) {
+    // A slow answer for the previous episode must not replace this episode's times.
+    if (skipIntroInFlightKey != cacheKey) return
     skipIntroInFlightKey = null
+    if (result.isEmpty()) scheduleSkipLookupRetry(cacheKey)
     skipIntroFetchedKey = cacheKey.takeIf { result.isNotEmpty() }
     skipIntervals = result
     // Evaluate immediately against the live playhead so Skip Intro can appear without
@@ -726,6 +731,32 @@ private fun PlayerRuntimeController.completeSkipLookup(cacheKey: String, result:
     val positionMs = currentPlaybackPositionMs()?.coerceAtLeast(0L)
         ?: playbackTimeline.value.currentPosition
     updateActiveSkipInterval(positionMs)
+    val durationMs = currentPlaybackDurationMs().takeIf { it > 0L } ?: lastKnownDuration
+    evaluatePostPlayOverlayVisibility(positionMs, durationMs)
+}
+
+/** One dropped request used to mean no Skip button for the whole episode. */
+private fun PlayerRuntimeController.scheduleSkipLookupRetry(cacheKey: String) {
+    if (skipLookupRetryKey != cacheKey) {
+        skipLookupRetryKey = cacheKey
+        skipLookupRetries = 0
+    }
+    if (skipLookupRetries >= 2) return
+    skipLookupRetries++
+    val videoId = currentVideoId
+    scope.launch {
+        kotlinx.coroutines.delay(20_000L * skipLookupRetries)
+        if (currentVideoId == videoId && skipIntervals.isEmpty()) {
+            fetchSkipIntervals(videoId, currentSeason, currentEpisode)
+        }
+    }
+}
+
+/** First id a skip service can look up: IMDb, then kitsu or MAL. */
+internal fun pickSkipLookupId(ids: List<String?>): String? {
+    val known = ids.mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+    return known.firstOrNull { it.startsWith("tt", ignoreCase = true) }
+        ?: known.firstOrNull { it.startsWith("kitsu:", ignoreCase = true) || it.startsWith("mal:", ignoreCase = true) }
 }
 
 /** Stremio episode IDs may append :season:episode to an otherwise valid IMDb series ID. */
@@ -738,7 +769,7 @@ private fun PlayerRuntimeController.tryFetchMalSkipIntervals(
     cacheKey: String,
 ): Boolean {
     if (!effectiveId.startsWith("mal:", ignoreCase = true)) return false
-    val malId = effectiveId.removePrefix("mal:").removePrefix("MAL:")
+    val malId = effectiveId.substringAfter(':').substringBefore(':')
     val ep = episode ?: currentEpisode ?: run {
         skipIntroInFlightKey = null
         return true
@@ -758,7 +789,7 @@ private fun PlayerRuntimeController.tryFetchKitsuSkipIntervals(
     cacheKey: String,
 ): Boolean {
     if (!effectiveId.startsWith("kitsu:", ignoreCase = true)) return false
-    val kitsuId = effectiveId.substringAfter("kitsu:", "").ifEmpty { return false }
+    val kitsuId = effectiveId.substringAfter(':').substringBefore(':').ifEmpty { return false }
     val ep = episode ?: currentEpisode ?: run {
         skipIntroInFlightKey = null
         return true
@@ -868,11 +899,13 @@ private fun PlayerRuntimeController.scheduleDeferredPlayerReinitialize(
         if (playbackRecoveryGeneration != generation) return@launch
         if (currentStreamUrl != recoveryUrl) return@launch
         try {
+            val stayPaused = userPausedManually
             releasePlayer(flushPlaybackState = false)
             initializePlayer(
                 url = recoveryUrl,
                 headers = recoveryHeaders,
-                allowEngineFailover = false
+                allowEngineFailover = false,
+                startPaused = stayPaused
             )
         } catch (t: Throwable) {
             Log.e(PlayerRuntimeController.TAG, "Deferred player reinitialize failed", t)

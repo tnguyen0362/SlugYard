@@ -57,10 +57,13 @@ sealed interface PostPlayMode {
         }
     }
 
-    fun blocksNaturalCompletion(): Boolean = when (this) {
-        is StillWatching -> true
-        is AutoPlay -> searching || countdownSec != null
-    }
+    /**
+     * A visible Up next / still-watching card owns the end of the file.
+     * Natural completion used to ignore a passive AutoPlay card and leave the
+     * player, so the popup was gone by the time the episode actually ended.
+     * Search and countdown are not special: the card itself is the prompt.
+     */
+    fun blocksNaturalCompletion(): Boolean = true
 }
 
 data class PlayerUiState(
@@ -100,6 +103,8 @@ data class PlayerUiState(
     val loadingIssueReportVisible: Boolean = false,
     val loadingIssueElapsedMs: Long = 0L,
     val pauseOverlayEnabled: Boolean = true,
+    /** Sustained mid-playback starvation was detected; offer a one-tap switch to a lighter source. */
+    val showStarvationFallbackOffer: Boolean = false,
     val osdClockEnabled: Boolean = true,
     val showPauseOverlay: Boolean = false,
     val audioTracks: List<TrackInfo> = emptyList(),
@@ -307,6 +312,7 @@ data class PlayerControlActions(
     val onSubtitles: () -> Unit,
     val onSpeed: () -> Unit,
     val onToggleAspectRatio: () -> Unit = {},
+    val onStartOver: () -> Unit = {},
     val onBack: () -> Unit,
 )
 
@@ -434,6 +440,8 @@ sealed class PlayerEvent {
     data class OnEpisodeAddonFilterSelected(val addonName: String?) : PlayerEvent()
     data class OnEpisodeStreamSelected(val stream: Stream) : PlayerEvent()
     data object OnShowSourcesPanel : PlayerEvent()
+    data object OnAcceptStarvationFallback : PlayerEvent()
+    data object OnDismissStarvationFallback : PlayerEvent()
     data object OnDismissSourcesPanel : PlayerEvent()
     data object OnReloadSourceStreams : PlayerEvent()
     data class OnSourceAddonFilterSelected(val addonName: String?) : PlayerEvent()

@@ -1,50 +1,42 @@
 package com.sluggyard.tv.ui.app.settings
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.sluggyard.tv.ui.app.TvButton
 import com.sluggyard.tv.ui.app.streams.StreamLinkCodecFilter
 import com.sluggyard.tv.ui.app.streams.StreamLinkFilterSettings
 import com.sluggyard.tv.ui.app.streams.StreamLinkMaxResolution
 import com.sluggyard.tv.ui.app.streams.StreamLinkSizeGbOptions
 import com.sluggyard.tv.ui.app.streams.sizeGbLabel
 import com.sluggyard.tv.ui.design.SlugYardPalette
-import com.sluggyard.tv.ui.design.SlugYardTvMetrics
 import kotlinx.coroutines.launch
 
 @Composable
 internal fun SourcesSettings(facade: SettingsFacade) {
     val scope = rememberCoroutineScope()
     val filters by facade.streamLinkFilterSettings.collectAsState(initial = StreamLinkFilterSettings())
-    SettingsGroup("Link filters") {
+    SettingsGroup("Quality") {
         Text(
-            "Applies to Sources and auto-play / Finding. CAM, 3D, and VR are always hidden.",
+            "SlugYard picks the best version this TV can play within these limits. Cinema recordings are never used.",
+            modifier = Modifier.padding(horizontal = 14.dp),
             style = MaterialTheme.typography.bodyMedium,
             color = SlugYardPalette.OnCanvasMuted,
         )
         CycleRow(
-            "Max resolution",
+            "Highest resolution",
             filters.maxResolution.label,
             StreamLinkMaxResolution.entries.map { it.label },
         ) { value ->
@@ -55,7 +47,7 @@ internal fun SourcesSettings(facade: SettingsFacade) {
             }
         }
         CycleRow(
-            "Max file size",
+            "Largest file",
             filters.maxSizeGb.sizeGbLabel(),
             StreamLinkSizeGbOptions.map { it.sizeGbLabel() },
         ) { value ->
@@ -65,19 +57,20 @@ internal fun SourcesSettings(facade: SettingsFacade) {
             }
         }
         ToggleRow(
-            "Allow remux",
-            "Include BluRay REMUX / BDRemux packs in Sources and Finding.",
+            "Full Blu-ray files",
+            "The best quality, and the largest files. Needs fast internet.",
             filters.allowRemux,
         ) { scope.launch { facade.setStreamLinkAllowRemux(it) } }
         ToggleRow(
-            "Allow Dolby Vision",
-            "Include DV / DoVi packs. Profile 8.6 stays blocked for playback.",
+            "Dolby Vision",
+            "Turn off if colors look wrong on your TV.",
             filters.allowDolbyVision,
         ) { scope.launch { facade.setStreamLinkAllowDolbyVision(it) } }
     }
-    SettingsGroup("Codec") {
+    SettingsGroup("Video format") {
         Text(
-            "Require a video codec when the release tags one. Untagged rows stay visible.",
+            "Leave on Any unless your TV struggles with one format.",
+            modifier = Modifier.padding(horizontal = 14.dp),
             style = MaterialTheme.typography.bodyMedium,
             color = SlugYardPalette.OnCanvasMuted,
         )
@@ -96,60 +89,17 @@ private fun CodecBubbleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StreamLinkCodecFilter.entries.forEach { codec ->
-            CodecChip(
+            TvButton(
                 label = codec.label,
-                selected = selected == codec,
                 onClick = { onSelect(codec) },
+                icon = if (selected == codec) Icons.Filled.Check else null,
+                selected = selected == codec,
             )
         }
-    }
-}
-
-@Composable
-private fun CodecChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(SlugYardTvMetrics.PillCornerRadius)
-    Box(
-        modifier = Modifier
-            .background(
-                when {
-                    focused -> Color.White.copy(alpha = 0.12f)
-                    selected -> Color.White.copy(alpha = 0.08f)
-                    else -> SlugYardPalette.SurfaceElevated
-                },
-                shape,
-            )
-            .border(
-                width = SlugYardTvMetrics.FocusRingWidth,
-                color = when {
-                    focused -> SlugYardPalette.FocusRing
-                    selected -> SlugYardPalette.Accent.copy(alpha = 0.65f)
-                    else -> SlugYardPalette.Divider
-                },
-                shape,
-            )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = onClick,
-            )
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.titleMedium,
-            color = SlugYardPalette.OnCanvas,
-            fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
-        )
     }
 }

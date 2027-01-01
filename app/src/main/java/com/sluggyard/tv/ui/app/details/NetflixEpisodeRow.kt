@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.sluggyard.tv.ui.design.SlugYardPalette
+import com.sluggyard.tv.ui.design.tvLift
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -150,15 +151,8 @@ fun NetflixEpisodeRow(
             modifier = Modifier
                 .width(220.dp)
                 .height(124.dp)
-                .clip(thumbShape)
-                .background(SlugYardPalette.SurfaceElevated)
-                .then(
-                    if (focused) {
-                        Modifier.border(3.dp, Color.White, thumbShape)
-                    } else {
-                        Modifier
-                    },
-                ),
+                .tvLift(focused, thumbShape, scale = 1.05f)
+                .background(SlugYardPalette.SurfaceElevated),
         ) {
             AsyncImage(
                 model = episode.thumbnailUrl,

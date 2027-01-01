@@ -10,16 +10,23 @@ fun seriesContentId(contentId: String): String {
     if (trimmed.isEmpty()) return trimmed
     val parts = trimmed.split(':')
     if (parts.size < 3) return trimmed
+    if (isAnimeShowEpisodeId(parts)) return parts.dropLast(1).joinToString(":")
     val season = parts[parts.lastIndex - 1].toIntOrNull() ?: return trimmed
     val episode = parts.last().toIntOrNull() ?: return trimmed
     if (season < 0 || episode <= 0) return trimmed
     return parts.dropLast(2).joinToString(":")
 }
 
+private val ANIME_ID_PREFIXES = setOf("kitsu", "mal", "anilist", "anidb")
+
+/** `kitsu:12345:7` is show 12345, episode 7. These catalogs give every season its own show id. */
+private fun isAnimeShowEpisodeId(parts: List<String>): Boolean =
+    parts.size == 3 && parts[0].lowercase() in ANIME_ID_PREFIXES
+
 /** Trailing `:season:episode` from Stremio-style video ids. */
 fun parseSeasonEpisodeFromVideoId(videoId: String): Pair<Int, Int>? {
     val parts = videoId.trim().split(':')
-    if (parts.size < 3) return null
+    if (parts.size < 3 || isAnimeShowEpisodeId(parts)) return null
     val season = parts[parts.lastIndex - 1].toIntOrNull() ?: return null
     val episode = parts.last().toIntOrNull() ?: return null
     if (season < 0 || episode <= 0) return null
@@ -37,7 +44,36 @@ fun seasonEpisodeLooksSeriesAbsolute(episodeNumbers: List<Int>): Boolean {
     val min = episodeNumbers.min()
     val max = episodeNumbers.max()
     // Season-local packs usually start near 1; continuous packs jump high (S1 max + 1).
-    return min > 1 && max > episodeNumbers.size
+    // A list that merely lacks its first episode or two (2, 3, 4) is still season-local.
+    return min > 3 && max > episodeNumbers.size
+}
+
+/**
+ * Season-local (season, episode) pairs in watch order. Some catalogs count episodes across the
+ * whole show, so season 2 reads 13..24; watch history and sources always use 1..12. Comparing the
+ * two advanced "next up" to the wrong episode.
+ */
+fun seasonLocalEpisodeOrder(episodes: Collection<Pair<Int, Int>>): List<Pair<Int, Int>> =
+    episodes
+        .groupBy({ it.first }, { it.second })
+        .toSortedMap()
+        .flatMap { (season, numbers) ->
+            val sorted = numbers.distinct().sorted()
+            val offset = if (season > 0 && seasonEpisodeLooksSeriesAbsolute(sorted)) sorted.first() - 1 else 0
+            sorted.map { season to it - offset }
+        }
+
+/**
+ * The id sources expect for one episode: `tt123:2:9`, or `kitsu:123:9` for anime catalogs, which
+ * have no seasons. Ids that already name an episode are left alone.
+ */
+fun episodeStreamId(id: String, season: Int?, episode: Int?): String {
+    if (season == null || episode == null) return id
+    val parts = id.split(':')
+    if (parts.size == 2 && parts[0].lowercase() in ANIME_ID_PREFIXES) return "$id:$episode"
+    val isShowId = (id.startsWith("tt") && ':' !in id) ||
+        (id.startsWith("tmdb:", ignoreCase = true) && id.count { it == ':' } == 1)
+    return if (isShowId) "$id:$season:$episode" else id
 }
 
 /**

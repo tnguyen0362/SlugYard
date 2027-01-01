@@ -8,6 +8,7 @@ import com.sluggyard.tv.data.repository.SkipInterval
 import com.sluggyard.tv.domain.model.ContentType
 import com.sluggyard.tv.domain.model.Meta
 import com.sluggyard.tv.domain.model.Stream
+import com.sluggyard.tv.domain.model.Video
 import com.sluggyard.tv.domain.model.resolveContentLanguage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -41,7 +42,21 @@ internal fun PlayerRuntimeController.fetchMetaDetails(id: String?, type: String?
 }
 
 internal fun PlayerRuntimeController.applyMetaDetails(meta: Meta) {
-    metaVideos = meta.videos
+    val (season, episode) = PlayerNextEpisodeRules.resolveEpisodeIdentity(
+        videoId = currentVideoId,
+        season = currentSeason,
+        episode = currentEpisode,
+    )
+    if (PlayerNextEpisodeRules.shouldReplaceEpisodeList(
+            currentVideos = metaVideos,
+            incomingVideos = meta.videos,
+            currentSeason = season,
+            currentEpisode = episode,
+            currentVideoId = currentVideoId,
+        )
+    ) {
+        metaVideos = meta.videos
+    }
     metaGenres = meta.genres
     metaCountry = meta.country
     // Feed AUTO engine classification: rewrite launches often omit genres/language,
@@ -184,6 +199,40 @@ private suspend fun PlayerRuntimeController.enrichDescriptionFromTmdb(id: String
     updateMediaSessionMetadata()
 }
 
+/**
+ * Details already has the episode list the episodes panel uses. The player catalog
+ * fetch is a second path and can come back empty; without a successor the end prompt
+ * never arms. Adopt the Details list only when it names a next episode and the
+ * catalog list does not.
+ */
+internal fun PlayerRuntimeController.supplySeriesEpisodeList(videos: List<Video>) {
+    if (!PlayerNextEpisodeRules.isSeriesLikeContentType(contentType)) return
+    val (season, episode) = PlayerNextEpisodeRules.resolveEpisodeIdentity(
+        videoId = currentVideoId,
+        season = currentSeason,
+        episode = currentEpisode,
+    )
+    if (!PlayerNextEpisodeRules.shouldAdoptSuppliedEpisodeList(
+            currentVideos = metaVideos,
+            suppliedVideos = videos,
+            currentSeason = season,
+            currentEpisode = episode,
+            currentVideoId = currentVideoId,
+        )
+    ) {
+        return
+    }
+    metaVideos = videos
+    recomputeNextEpisode(resetVisibility = false)
+    val positionMs = currentPlaybackPositionMs() ?: _playbackTimeline.value.currentPosition
+    val durationMs = currentPlaybackDurationMs().takeIf { it > 0L } ?: lastKnownDuration
+    evaluatePostPlayOverlayVisibility(positionMs, durationMs)
+    val state = _uiState.value
+    if (state.playbackEnded && state.postPlayMode == null && !state.postPlayDismissedForCurrentEpisode) {
+        forceShowPostPlayOverlayAtEnd()
+    }
+}
+
 internal fun PlayerRuntimeController.recomputeNextEpisode(resetVisibility: Boolean) {
     val normalizedType = contentType?.lowercase()
     if (!PlayerNextEpisodeRules.isSeriesLikeContentType(normalizedType)) {
@@ -248,7 +297,7 @@ internal fun PlayerRuntimeController.recomputeNextEpisode(resetVisibility: Boole
         return
     }
 
-    val nextEpisodeNumber = resolvedNext.episode ?: return
+    val nextEpisodeNumber = PlayerNextEpisodeRules.seasonLocalEpisode(metaVideos, resolvedNext) ?: return
     val hasAired = PlayerNextEpisodeRules.hasEpisodeAired(resolvedNext.released)
     val nextInfo = NextEpisodeInfo(
         videoId = resolvedNext.id,
@@ -420,7 +469,8 @@ internal fun PlayerRuntimeController.updateActiveSkipInterval(positionMs: Long) 
 
     val positionSec = positionMs / 1000.0
     val matched = skipIntervals.find { interval ->
-        positionSec >= interval.startTime && positionSec < (interval.endTime - 0.5)
+        positionSec >= interval.startTime && positionSec < (interval.endTime - 0.5) &&
+            SkipSegmentRules.isPlausible(interval, lastKnownDuration)
     }
     // Outro/credits never surface as a Skip button: the Up next banner fires at credits
     // start (shouldShowNextEpisodeCard) and owns the end of the episode, so the remote is
@@ -444,7 +494,11 @@ internal fun PlayerRuntimeController.updateActiveSkipInterval(positionMs: Long) 
     }
 
     if (active != null) {
-        if (currentActive == null || active.type != currentActive.type || active.startTime != currentActive.startTime) {
+        // The seek is asynchronous: until it lands the playhead is still inside the segment.
+        // Re-offering the prompt there made it flash back after Skip was pressed.
+        val justSkipped = active.autoSkipKey() == lastSkippedIntervalKey &&
+            android.os.SystemClock.elapsedRealtime() - lastSkippedIntervalAtMs < SKIP_SEEK_SETTLE_MS
+        if (!justSkipped && (currentActive == null || active.type != currentActive.type || active.startTime != currentActive.startTime)) {
             lastActiveSkipType = active.type
             _uiState.update { it.copy(activeSkipInterval = active, skipIntervalDismissed = false) }
         }
@@ -462,8 +516,9 @@ internal fun PlayerRuntimeController.updateActiveSkipInterval(positionMs: Long) 
         segmentType in autoSkipSegmentTypes &&
         activeKey !in autoSkippedIntervalKeys
     ) {
-        autoSkippedIntervalKeys.add(activeKey)
-        skipInterval(autoTarget)
+        // Only remember a skip that happened. Duration can still be unknown in the first
+        // moments of playback, and marking it done then lost auto-skip for that segment.
+        if (skipInterval(autoTarget)) autoSkippedIntervalKeys.add(activeKey)
     }
 }
 
@@ -498,9 +553,10 @@ private fun PlayerRuntimeController.shouldPreferNextEpisodeOverOutroSkip(positio
     )
 }
 
-private fun SkipInterval.autoSkipKey(): String = "$provider:$type:$startTime:$endTime"
+internal fun SkipInterval.autoSkipKey(): String = "$provider:$type:$startTime:$endTime"
 
 private const val END_SKIP_SUPPRESSION_WINDOW_MS = 120_000L
+private const val SKIP_SEEK_SETTLE_MS = 5_000L
 
 internal fun PlayerRuntimeController.tryShowParentalGuide() {
     val state = _uiState.value

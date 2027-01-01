@@ -582,12 +582,14 @@ class ExternalPlaybackTracker @Inject constructor(
     // ===================== Completion + auto-next =====================
 
     // True on a natural end (end_by != "user"), or for players without end_by once the
-    // position reaches COMPLETED_THRESHOLD (90%).
+    // position counts as finished.
     private fun isPlaybackCompleted(result: ExternalPlayerResult): Boolean {
         if (!result.endedByUser) return true
         val duration = result.durationMs ?: 0L
-        return duration > 0L &&
-            result.positionMs >= (WatchProgress.COMPLETED_THRESHOLD * duration).toLong()
+        return duration > 0L && com.sluggyard.tv.core.watchstate.WatchStatePolicy.isCompleted(
+            (result.positionMs ?: 0L).toDouble() / duration,
+            duration,
+        )
     }
 
     /**

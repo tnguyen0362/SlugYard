@@ -51,3 +51,8 @@ Other third-party GPL / copyleft components (non-exhaustive)
 
 Additional Apache-2.0 / permissive dependencies (AndroidX, OkHttp, Coil, etc.)
 are declared in Gradle and remain compatible with GPLv3 distribution.
+
+Hanken Grotesk
+--------------
+Interface typeface. Copyright the Hanken Grotesk Project Authors, SIL Open Font
+License 1.1. https://github.com/marcologous/hanken-grotesk

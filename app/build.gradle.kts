@@ -124,8 +124,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Keep this greater than the previous SlugYard debug build so Android TV
         // can install the public beta as an in-place update.
-        versionCode = 1067
-        versionName = "1.2.1"
+        versionCode = 1068
+        versionName = "1.3.0"
 
         buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
         // Public IntroDB read API (https://introdb.app/docs/api). Override via local.properties if needed.
@@ -488,7 +488,7 @@ dependencies {
     // - media3-database: needed by lib-datasource (cache/storage layer)
     // - annotation-experimental: needed by lib-common (OptIn annotations)
     implementation("com.google.guava:guava:33.3.1-android")
-    implementation("androidx.media3:media3-database:1.10.1")
+    implementation("androidx.media3:media3-database:1.11.1")
     implementation("androidx.annotation:annotation-experimental:1.3.1")
 
     // SlugYard Engine local AARs (replaces lib-exoplayer, lib-common, lib-datasource, lib-datasource-okhttp, lib-exoplayer-hls, lib-extractor)
@@ -514,7 +514,9 @@ dependencies {
     implementation("io.github.peerless2012:ass-media:0.4.0")
     // Upstream NextLib MediaInfo; GPL-3.0 obligations are preserved in NOTICE.
     implementation("io.github.anilbeesetti:nextlib-mediainfo:1.9.1-0.11.0")
-    implementation("io.github.abdallahmehiz:mpv-android-lib:0.1.12")
+    // 0.2.2 is a Kotlin multiplatform module. Gradle metadata selects
+    // mpv-android-lib-android for this Android app (the root jar is not the player).
+    implementation("io.github.abdallahmehiz:mpv-android-lib:0.2.2")
     implementation("dev.chrisbanes.haze:haze-android:0.7.3") {
         exclude(group = "org.jetbrains.compose.ui")
         exclude(group = "org.jetbrains.compose.foundation")

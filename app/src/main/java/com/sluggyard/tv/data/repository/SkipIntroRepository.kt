@@ -10,9 +10,18 @@ import com.sluggyard.tv.data.remote.api.IntroDbSegment
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * The MyAnimeList entry for [season]. Without a match there is no safe answer: borrowing another
+ * season's entry returns skip times for a different episode.
+ */
+internal fun malEntryForSeason(entries: List<ArmEntry>, season: Int): ArmEntry? =
+    entries.firstOrNull { it.season == season }
+        ?: entries.takeIf { list -> list.all { it.season == null } }?.getOrNull(season - 1)
 
 /** Cap how long IntroDB waits on AniSkip enrichment once opening segments are already known. */
 private const val ANISKIP_ENRICH_TIMEOUT_MS = 2_500L
@@ -52,17 +61,17 @@ class SkipIntroRepository @Inject constructor(
         }
         val aniSkipDeferred = async {
             val entries = resolveArmEntries(imdbId)
-            val seasonEntry = entries.firstOrNull { it.season == season }
-                ?: entries.getOrNull(season - 1)
-                ?: entries.firstOrNull()
-            val malId = seasonEntry?.myanimelist?.toString()
-                ?: entries.firstOrNull()?.myanimelist?.toString()
+            val malId = malEntryForSeason(entries, season)?.myanimelist?.toString()
             if (malId != null) fetchAniSkip(malId, episode) else emptyList()
         }
 
         val introDb = introDbDeferred.await()
         val aniSkip = if (introDb.any { segmentCategory(it.type) == "opening" }) {
-            withTimeoutOrNull(ANISKIP_ENRICH_TIMEOUT_MS) { aniSkipDeferred.await() }.orEmpty()
+            // coroutineScope waits for its children, so the slow lookup must be cancelled too
+            // or the cap has no effect and Skip Intro arrives after the intro.
+            withTimeoutOrNull(ANISKIP_ENRICH_TIMEOUT_MS) { aniSkipDeferred.await() }
+                .also { if (it == null) aniSkipDeferred.cancel() }
+                .orEmpty()
         } else {
             aniSkipDeferred.await()
         }
@@ -202,11 +211,14 @@ class SkipIntroRepository @Inject constructor(
 
     private suspend fun resolveArmEntries(imdbId: String): List<ArmEntry> {
         armEntriesCache[imdbId]?.let { return it }
+        // Failures are not cached: one dropped request would disable skipping for the session.
         val entries = try {
-            armApi.resolveImdbToAll(imdbId).takeIf { it.isSuccessful }?.body() ?: emptyList()
+            armApi.resolveImdbToAll(imdbId).takeIf { it.isSuccessful }?.body() ?: return emptyList()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             Log.w("SkipIntro", "ARM identifier lookup failed for IMDb $imdbId", error)
-            emptyList()
+            return emptyList()
         }
         armEntriesCache[imdbId] = entries
         return entries

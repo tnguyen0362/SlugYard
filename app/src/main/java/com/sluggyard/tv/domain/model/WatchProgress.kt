@@ -1,6 +1,7 @@
 package com.sluggyard.tv.domain.model
 
 import androidx.compose.runtime.Immutable
+import com.sluggyard.tv.core.watchstate.WatchStatePolicy
 
 /**
  * Represents the watch progress for a content item (movie or episode).
@@ -34,8 +35,6 @@ data class WatchProgress(
         const val SOURCE_TRAKT_HISTORY = "trakt_history"
         const val SOURCE_TRAKT_SHOW_PROGRESS = "trakt_show_progress"
         const val STARTED_THRESHOLD = 0.02f
-        /** Mark movie/episode watched once playback reaches this fraction (90%). */
-        const val COMPLETED_THRESHOLD = 0.90f
     }
 
     /**
@@ -49,22 +48,21 @@ data class WatchProgress(
             return if (duration > 0) (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
         }
 
-    /**
-     * Returns true if the content has been watched past the threshold (default 90%)
-     */
-    fun isCompleted(threshold: Float = COMPLETED_THRESHOLD): Boolean = progressPercentage >= threshold
+    /** True once the title counts as finished; see [WatchStatePolicy.isCompleted]. */
+    fun isCompleted(): Boolean = WatchStatePolicy.isCompleted(progressPercentage.toDouble(), duration)
 
     /**
      * Started but not completed — aligns with SlugYard Continue Watching:
      * ~10s absolute floor or 2%+, and under the completion threshold.
      */
-    fun isInProgress(startThreshold: Float = STARTED_THRESHOLD, endThreshold: Float = COMPLETED_THRESHOLD): Boolean {
+    fun isInProgress(startThreshold: Float = STARTED_THRESHOLD): Boolean {
+        if (isCompleted()) return false
         if (duration > 0L && position > 0L) {
             val fraction = (position.toDouble() / duration.toDouble()).toFloat()
-            if (fraction >= endThreshold) return false
+            if (WatchStatePolicy.isCompleted(fraction.toDouble(), duration)) return false
             if (position >= 10_000L || fraction >= startThreshold) return true
         }
-        return progressPercentage >= startThreshold && progressPercentage < endThreshold
+        return progressPercentage >= startThreshold
     }
 
     /**

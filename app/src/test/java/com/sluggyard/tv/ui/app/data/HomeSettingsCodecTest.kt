@@ -19,6 +19,14 @@ class HomeSettingsCodecTest {
     }
 
     @Test
+    fun `unreleased titles are hidden by default and older stored defaults do not undo that`() {
+        assertEquals(true, HomeSettings().hideUnreleased)
+        assertEquals(true, HomeSettingsCodec.decode("""{"hideUnreleased":false}""").hideUnreleased)
+        val off = HomeSettings(hideUnreleased = false)
+        assertEquals(off, HomeSettingsCodec.decode(HomeSettingsCodec.encode(off)))
+    }
+
+    @Test
     fun `saved order ignores malformed keys and duplicate entries`() {
         val settings = HomeSettings(
             catalogOrderKeys = listOf(

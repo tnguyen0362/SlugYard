@@ -1,0 +1,13 @@
+# Compiled ahead of time at install, so the first minutes after an update are as smooth as later.
+# Covers the screens, the player and what feeds them; the libraries ship their own rules.
+HSPLcom/sluggyard/tv/SlugYardApplication;->**(**)**
+HSPLcom/sluggyard/tv/MainActivity;->**(**)**
+HSPLcom/sluggyard/tv/ui/app/**->**(**)**
+HSPLcom/sluggyard/tv/ui/design/**->**(**)**
+HSPLcom/sluggyard/tv/ui/screens/player/**->**(**)**
+HSPLcom/sluggyard/tv/core/watchstate/**->**(**)**
+HSPLcom/sluggyard/tv/core/addonprotocol/**->**(**)**
+HSPLcom/sluggyard/tv/data/local/**->**(**)**
+HSPLcoil3/**->**(**)**
+Lcom/sluggyard/tv/ui/**;
+Lcoil3/**;

@@ -33,7 +33,7 @@ internal fun selectAutoPlayCandidate(
         .flatMap { group -> (group.state as? StreamGroupState.Content)?.streams.orEmpty() }
         .filter { it.isWellFormed() }
         .filterNot { it.id in excludedCandidateIds }
-        .filter { StreamLinkFilterPolicy.allows(it, linkFilters) }
+        .filter { StreamLinkFilterPolicy.allows(it, linkFilters, context.title) }
         .distinctBy { it.dedupeKey() }
 
     preferLastPlayed?.let { cached ->
@@ -90,8 +90,11 @@ internal fun selectAutoPlayCandidate(
             else ->
                 rankingPool
                     .sortedWith(
-                        compareByDescending<StreamCandidate> { it.seeders ?: 0 }
-                            .thenByDescending { autoPickQualityHint(it.title) },
+                        // Enough seeders is enough: past that, quality decides who gets scored, so a
+                        // quiet 4K release is not crowded out by forty popular 1080p ones.
+                        compareByDescending<StreamCandidate> { (it.seeders ?: 20).coerceAtMost(20) }
+                            .thenByDescending { autoPickQualityHint(it.title) }
+                            .thenByDescending { it.seeders ?: 0 },
                     )
                     .take(MaxAutoPickScoreCandidates)
         }
@@ -242,7 +245,7 @@ internal fun hasEligibleSoftsubAutoPlay(
         .asSequence()
         .flatMap { group -> (group.state as? StreamGroupState.Content)?.streams.orEmpty().asSequence() }
         .filter { it.isWellFormed() && it.isAutoPlayEligibleForLog() }
-        .filter { StreamLinkFilterPolicy.allows(it, linkFilters) }
+        .filter { StreamLinkFilterPolicy.allows(it, linkFilters, context.title) }
         .sortedWith(
             compareByDescending<StreamCandidate> { it.seeders ?: 0 }
                 .thenByDescending { autoPickQualityHint(it.title) },
@@ -267,7 +270,7 @@ internal fun hasEligibleCachedAutoPlay(
         .any {
             it.isWellFormed() &&
                 it.isAutoPlayEligibleForLog() &&
-                StreamLinkFilterPolicy.allows(it, linkFilters)
+                StreamLinkFilterPolicy.allows(it, linkFilters, context.title)
         }
 
 /** Lightweight title quality hint used only to pick which rows enter the score cap. */

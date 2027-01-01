@@ -1,5 +1,6 @@
 package com.sluggyard.tv.ui.app.player
 
+import com.sluggyard.tv.ui.design.glassPanel
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +27,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,8 +44,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.sluggyard.tv.data.local.AVAILABLE_SUBTITLE_LANGUAGES
@@ -60,6 +67,12 @@ import kotlin.math.abs
 
 private const val SubtitleOffKey = "off"
 private const val SubtitleFooterKey = "footer"
+
+// 1080p TV is 540dp tall. A 0.46 sheet is ~248dp, and the header, size/position
+// steppers, and language bar consume that before a 52dp track row fits.
+// 0.78 is ~421dp: 40dp padding + ~56dp header + ~80dp steppers + ~52dp language
+// bar + ~44dp language picker + gaps still leaves one track row, and the
+// weighted list can scroll. The scrim is taller than the sheet and fades out,
 
 internal fun audioTrackUiLabel(track: TrackInfo): String {
     val language = com.sluggyard.tv.ui.screens.player.trackLanguageDisplayName(
@@ -154,13 +167,16 @@ fun PlayerTrackOverlay(
             modifier = modifier,
             closeFocusRequester = closeFocusRequester,
             headerTrailing = {
-                if (!state.isLoadingAddonSubtitles) {
-                    TvButton(
-                        label = if (state.addonSubtitles.isNotEmpty()) "Search again" else "Search subtitles",
-                        onClick = actions.onRetrySubtitleSearch,
-                        style = ButtonStyle.Secondary,
-                    )
-                }
+                // Stays in place while searching; removing the focused button would lose the cursor.
+                TvButton(
+                    label = when {
+                        state.isLoadingAddonSubtitles -> "Searching"
+                        state.addonSubtitles.isNotEmpty() -> "Search again"
+                        else -> "Search subtitles"
+                    },
+                    onClick = { if (!state.isLoadingAddonSubtitles) actions.onRetrySubtitleSearch() },
+                    style = ButtonStyle.Secondary,
+                )
                 TvButton(
                     label = "Style",
                     onClick = actions.onOpenSubtitleStyle,
@@ -225,6 +241,37 @@ fun PlayerTrackOverlay(
                 }
             }.sortedWith(compareBy<SubtitleChoice> { it.language.lowercase() }.thenBy { it.title })
 
+            // Size and position stay on this sheet so the picture above shows the
+            // result. Colors and outline stay on Style.
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(28.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Size", style = MaterialTheme.typography.titleSmall, color = SlugYardPalette.OnCanvasMuted)
+                    StepperRow(
+                        value = "${state.subtitleStyle.size}%",
+                        onDecrease = { actions.onSetSubtitleSize((state.subtitleStyle.size - 10).coerceAtLeast(50)) },
+                        onIncrease = { actions.onSetSubtitleSize((state.subtitleStyle.size + 10).coerceAtMost(200)) },
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Position", style = MaterialTheme.typography.titleSmall, color = SlugYardPalette.OnCanvasMuted)
+                    StepperRow(
+                        value = "${state.subtitleStyle.verticalOffset}%",
+                        onDecrease = {
+                            actions.onSetSubtitleVerticalOffset(
+                                (state.subtitleStyle.verticalOffset - 5).coerceAtLeast(-20),
+                            )
+                        },
+                        onIncrease = {
+                            actions.onSetSubtitleVerticalOffset(
+                                (state.subtitleStyle.verticalOffset + 5).coerceAtMost(50),
+                            )
+                        },
+                    )
+                }
+            }
     // Off + tracks share one LazyColumn so D-pad can scroll the full list.
     // Search lives in the sheet header so Italian/embedded rows cannot bury it.
     // The language chip sits above the list: default = preferred subtitle language,
@@ -250,11 +297,19 @@ fun PlayerTrackOverlay(
                 addonSubtitlesError = state.addonSubtitlesError,
             )
         }
-        state.showSubtitleStylePanel -> TrackSheet("Subtitle style", actions.onCloseSubtitleStyle, modifier, closeFocusRequester) {
+        state.showSubtitleStylePanel -> TrackSheet(
+            title = "Subtitle style",
+            onClose = actions.onCloseSubtitleStyle,
+            modifier = modifier,
+            closeFocusRequester = closeFocusRequester,
+        ) {
             // Style controls can extend below the TV viewport; scroll so D-pad can reach
             // Outline color and Reset style. Mirrors the LazyColumn.weight(1f) pattern used by
             // the speed dialog above.
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()).padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text("Timing delay", style = MaterialTheme.typography.titleSmall, color = SlugYardPalette.OnCanvas)
                 StepperRow(
                     value = formatStyleDelay(state.subtitleDelayMs),
@@ -320,11 +375,11 @@ fun PlayerTrackOverlay(
             ) {
                 items(speeds, key = { it }) { speed ->
                     val selected = speed == state.playbackSpeed
-                    TvButton(
-                        label = "${speed}×",
+                    TrackRow(
+                        title = if (speed == 1f) "Normal" else "${speed.toString().removeSuffix(".0")}×",
+                        detail = null,
+                        selected = selected,
                         onClick = { actions.onSetPlaybackSpeed(speed) },
-                        style = if (selected) ButtonStyle.Primary else ButtonStyle.Secondary,
-                        fillMaxWidth = true,
                     )
                 }
             }
@@ -332,6 +387,7 @@ fun PlayerTrackOverlay(
     }
 }
 
+/** Side sheet for every track setting, so the picture stays visible and changes show at once. */
 @Composable
 private fun TrackSheet(
     title: String,
@@ -341,21 +397,17 @@ private fun TrackSheet(
     headerTrailing: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Box(modifier = modifier.fillMaxSize().background(Color.Black.copy(alpha = .62f)), contentAlignment = Alignment.CenterStart) {
-        // Fixed fraction height so weighted LazyColumns always get a real viewport. Shrink-wrapped
-        // sheets made short lists unnavigable on TV (focus could not move/scroll inside the list).
-        val sheetShape = RoundedCornerShape(SlugYardTvMetrics.SheetCornerRadius)
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+        // Full height so weighted LazyColumns always get a real viewport. Shrink-wrapped sheets
+        // made short lists unnavigable on TV.
         Column(
             modifier = Modifier
-                .padding(start = 48.dp)
-                .width(740.dp)
-                .fillMaxHeight(0.9f)
-                .heightIn(max = 820.dp)
-                .clip(sheetShape)
-                .background(SlugYardPalette.Surface)
-                .border(1.dp, SlugYardPalette.Divider, sheetShape)
-                .padding(28.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+                .padding(SlugYardTvMetrics.PanelInset)
+                .fillMaxHeight()
+                .width(430.dp)
+                .glassPanel(RoundedCornerShape(SlugYardTvMetrics.SheetCornerRadius))
+                .padding(start = 22.dp, end = 22.dp, top = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -368,16 +420,9 @@ private fun TrackSheet(
                     fontWeight = FontWeight.Bold,
                     color = SlugYardPalette.OnCanvas,
                 )
-                if (headerTrailing != null) {
-                    headerTrailing()
-                }
-                TvButton(
-                    label = "Close",
-                    onClick = onClose,
-                    style = ButtonStyle.Secondary,
-                    focusRequester = closeFocusRequester,
-                )
+                TvButton("Close", onClose, style = ButtonStyle.Ghost, focusRequester = closeFocusRequester)
             }
+            headerTrailing?.let { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { it() } }
             content()
         }
     }
@@ -411,7 +456,7 @@ private fun ColumnScope.TrackList(
         itemsIndexed(tracks, key = { _, track -> track.index }) { index, track ->
             TrackRow(
                 title = audioTrackUiLabel(track),
-                detail = audioTrackLayoutDetail(track.channelCount, track.codec),
+                detail = audioTrackLayoutDetail(track.channelCount, codec = null),
                 selected = track.index == selected || track.isSelected,
                 onClick = { onSelected(track.index) },
                 focusRequester = listFocusRequester.takeIf { index == selectedIndex },
@@ -433,6 +478,13 @@ private fun ColumnScope.SubtitleLanguageBar(
     onTogglePicker: () -> Unit,
     onPick: (String?) -> Unit,
 ) {
+    val languageFocusRequester = remember { FocusRequester() }
+    var wasPicking by remember { mutableStateOf(false) }
+    LaunchedEffect(pickerOpen) {
+        // The chosen chip leaves with the picker; return to the button that opened it.
+        if (wasPicking && !pickerOpen) languageFocusRequester.requestPlayerFocus()
+        wasPicking = pickerOpen
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -445,12 +497,12 @@ private fun ColumnScope.SubtitleLanguageBar(
         )
         SubtitleLangChip(
             label = label,
-            enabled = selectable,
             selected = pickerOpen,
-            onClick = onTogglePicker,
+            onClick = { if (selectable) onTogglePicker() },
+            focusRequester = languageFocusRequester,
         )
         Text(
-            if (selectable) "Change and search" else "Searching…",
+            if (selectable) "Searches for more" else "Searching",
             style = MaterialTheme.typography.bodySmall,
             color = SlugYardPalette.OnCanvasMuted,
             modifier = Modifier.weight(1f),
@@ -479,35 +531,11 @@ private fun ColumnScope.SubtitleLanguageBar(
 @Composable
 private fun SubtitleLangChip(
     label: String,
-    enabled: Boolean = true,
     selected: Boolean = false,
+    focusRequester: FocusRequester? = null,
     onClick: () -> Unit,
 ) {
-    val background = when {
-        selected -> SlugYardPalette.Accent
-        else -> SlugYardPalette.SurfaceElevated
-    }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(background)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (selected) Color.Black else SlugYardPalette.OnCanvas,
-        )
-        if (selected) {
-            Text(
-                " ▾",
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (selected) Color.Black else SlugYardPalette.OnCanvas,
-            )
-        }
-    }
+    TvButton(label, onClick, selected = selected, style = ButtonStyle.Secondary, focusRequester = focusRequester)
 }
 
 private data class SubtitleChoice(
@@ -549,11 +577,12 @@ private fun ColumnScope.SubtitleChoiceList(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
             .weight(1f)
+            .heightIn(min = 52.dp)
             .fillMaxWidth()
             .focusGroup(),
     ) {
         item(key = SubtitleOffKey) {
-            SubtitlePillRow(
+            TrackRow(
                 title = "Off",
                 detail = null,
                 selected = subtitlesOff,
@@ -562,7 +591,7 @@ private fun ColumnScope.SubtitleChoiceList(
             )
         }
         items(choices, key = SubtitleChoice::key) { choice ->
-            SubtitlePillRow(
+            TrackRow(
                 title = choice.title,
                 detail = choice.detail,
                 selected = choice.selected && !subtitlesOff,
@@ -573,79 +602,13 @@ private fun ColumnScope.SubtitleChoiceList(
         item(key = SubtitleFooterKey) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (isLoadingAddonSubtitles) {
-                    TrackStatus("Searching for more subtitles...")
+                    TrackStatus("Searching for more subtitles")
                 } else {
                     val searchError = addonSubtitlesError?.takeIf(String::isNotBlank)
                     if (searchError != null) TrackStatus(searchError)
-                    if (choices.isEmpty()) TrackStatus("No subtitles found automatically")
+                    if (choices.isEmpty()) TrackStatus("None found. Try Search subtitles.")
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun SubtitlePillRow(
-    title: String,
-    detail: String?,
-    selected: Boolean,
-    onClick: () -> Unit,
-    focusRequester: FocusRequester? = null,
-) {
-    var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(SlugYardTvMetrics.ButtonCornerRadius)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(
-                when {
-                    focused -> Color.White
-                    selected -> SlugYardPalette.SurfaceElevated
-                    else -> Color.Transparent
-                },
-            )
-            .then(
-                if (focused) {
-                    Modifier.border(SlugYardTvMetrics.FocusRingWidth, SlugYardPalette.FocusRing, shape)
-                } else {
-                    Modifier
-                },
-            )
-            .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
-            .onFocusChanged { focused = it.isFocused }
-            // clickable already installs a focus target — do not add a second .focusable().
-            .clickable(onClick = onClick)
-            .heightIn(min = 52.dp)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = if (focused || selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = when {
-                    focused -> Color(0xFF141414)
-                    selected -> SlugYardPalette.OnCanvas
-                    else -> SlugYardPalette.OnCanvasMuted
-                },
-            )
-            detail?.takeIf(String::isNotBlank)?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (focused) Color(0xFF444444) else SlugYardPalette.OnCanvasMuted,
-                )
-            }
-        }
-        if (selected || focused) {
-            Text(
-                "✓",
-                color = if (focused) Color(0xFF141414) else SlugYardPalette.Accent,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-            )
         }
     }
 }
@@ -672,47 +635,34 @@ private fun TrackRow(
     focusRequester: FocusRequester? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(SlugYardTvMetrics.ButtonCornerRadius)
-    Column(
+    val content = if (focused) SlugYardPalette.OnFocus else SlugYardPalette.OnCanvas
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(
-                when {
-                    focused -> Color.White
-                    selected -> SlugYardPalette.SurfaceElevated
-                    else -> SlugYardPalette.Canvas
-                },
-            )
+            .clip(RoundedCornerShape(SlugYardTvMetrics.ButtonCornerRadius))
+            .background(if (focused) SlugYardPalette.FocusRing else Color.Transparent)
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
             .onFocusChanged { focused = it.isFocused }
-            .then(
-                if (focused) {
-                    Modifier.border(SlugYardTvMetrics.FocusRingWidth, SlugYardPalette.FocusRing, shape)
-                } else {
-                    Modifier
-                },
-            )
+            // clickable already installs a focus target; do not add a second .focusable().
             .clickable(onClick = onClick)
-            .heightIn(min = 56.dp)
-            .padding(16.dp),
+            .semantics { this.selected = selected }
+            .heightIn(min = 46.dp)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = if (focused || selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = when {
-                focused -> Color(0xFF141414)
-                selected -> SlugYardPalette.OnCanvas
-                else -> SlugYardPalette.OnCanvasMuted
-            },
-        )
-        detail?.takeIf(String::isNotBlank)?.let {
-            Text(
-                it,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (focused) Color(0xFF444444) else SlugYardPalette.OnCanvasMuted,
-            )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = content)
+            detail?.takeIf(String::isNotBlank)?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (focused) SlugYardPalette.OnFocusMuted else SlugYardPalette.OnCanvasMuted,
+                )
+            }
+        }
+        // Marks the track in use, never the one merely highlighted.
+        if (selected) {
+            Icon(Icons.Filled.Check, contentDescription = null, tint = content, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -738,9 +688,13 @@ private fun ColorSwatchRow(colors: List<Color>, selectedArgb: Int, onSelect: (In
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         colors.forEach { color ->
             val selected = color.toArgb() == selectedArgb
+            var focused by remember { mutableStateOf(false) }
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .onFocusChanged { focused = it.isFocused }
+                    .size(44.dp)
+                    .border(3.dp, if (focused) SlugYardPalette.FocusRing else Color.Transparent, CircleShape)
+                    .padding(5.dp)
                     .clip(CircleShape)
                     .background(color)
                     .then(
@@ -772,8 +726,7 @@ private fun TrackStatus(message: String) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(SlugYardTvMetrics.ButtonCornerRadius))
-            .background(SlugYardPalette.Canvas)
-            .padding(18.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         style = MaterialTheme.typography.bodyLarge,
         color = SlugYardPalette.OnCanvasMuted,
     )

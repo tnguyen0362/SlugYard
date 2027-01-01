@@ -65,7 +65,7 @@ class StreamLinkFilterDataStore @Inject constructor(
             ?: StreamLinkMaxResolution.UHD_4K
 
     private fun Int?.toSizeGb(): Int? = when (this) {
-        null -> 15
+        null -> StreamLinkFilterSettings().maxSizeGb
         SIZE_UNLIMITED -> null
         else -> this
     }

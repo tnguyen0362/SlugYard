@@ -17,6 +17,182 @@ class PlayerNextEpisodeRulesTest {
     }
 
     @Test
+    fun `show and tvshow labels stay eligible for up next`() {
+        assertTrue(PlayerNextEpisodeRules.isSeriesLikeContentType("show"))
+        assertTrue(PlayerNextEpisodeRules.isSeriesLikeContentType("tvshow"))
+        assertFalse(PlayerNextEpisodeRules.isSeriesLikeContentType("movie"))
+    }
+
+    @Test
+    fun `stale eof with no playhead is not the end of a new load`() {
+        val durationMs = 24 * 60_000L
+        assertFalse(
+            PlayerNextEpisodeRules.resolveMpvPlaybackEnded(
+                eofReached = true,
+                timePosMs = null,
+                durationMs = durationMs,
+                wasEnded = false,
+                lastTimePosMs = 0L,
+            )
+        )
+        assertFalse(
+            PlayerNextEpisodeRules.resolveMpvPlaybackEnded(
+                eofReached = true,
+                timePosMs = 0L,
+                durationMs = durationMs,
+                wasEnded = false,
+                lastTimePosMs = 0L,
+            )
+        )
+    }
+
+    @Test
+    fun `eof mid file is not a finished watch`() {
+        val durationMs = 24 * 60_000L
+        assertFalse(
+            PlayerNextEpisodeRules.resolveMpvPlaybackEnded(
+                eofReached = true,
+                timePosMs = 10 * 60_000L,
+                durationMs = durationMs,
+                wasEnded = false,
+                lastTimePosMs = 10 * 60_000L,
+            )
+        )
+    }
+
+    @Test
+    fun `empty catalog list does not replace a list that has a successor`() {
+        val current = listOf(ep(1, 1, "tt:1:1"), ep(1, 2, "tt:1:2"))
+        assertFalse(
+            PlayerNextEpisodeRules.shouldReplaceEpisodeList(
+                currentVideos = current,
+                incomingVideos = emptyList(),
+                currentSeason = 1,
+                currentEpisode = 1,
+                currentVideoId = "tt:1:1",
+            )
+        )
+        assertTrue(
+            PlayerNextEpisodeRules.shouldReplaceEpisodeList(
+                currentVideos = current,
+                incomingVideos = listOf(ep(1, 1, "tt:1:1"), ep(1, 2, "tt:1:3")),
+                currentSeason = 1,
+                currentEpisode = 1,
+                currentVideoId = "tt:1:1",
+            )
+        )
+    }
+
+    @Test
+    fun `mpv eof arms the end prompt when time-pos disappears`() {
+        val durationMs = 24 * 60_000L
+        assertTrue(
+            PlayerNextEpisodeRules.resolveMpvPlaybackEnded(
+                eofReached = true,
+                timePosMs = null,
+                durationMs = durationMs,
+                wasEnded = false,
+                lastTimePosMs = durationMs - 4_000L,
+            )
+        )
+    }
+
+    @Test
+    fun `mpv missing time-pos in the middle of the file is not the end`() {
+        val durationMs = 24 * 60_000L
+        assertFalse(
+            PlayerNextEpisodeRules.resolveMpvPlaybackEnded(
+                eofReached = false,
+                timePosMs = null,
+                durationMs = durationMs,
+                wasEnded = false,
+                lastTimePosMs = 8 * 60_000L,
+            )
+        )
+    }
+
+    @Test
+    fun `mpv poll that skips the 500ms window still counts as the end`() {
+        val durationMs = 24 * 60_000L
+        // Last real sample was 800ms before the end — outside the 500ms window —
+        // and the next poll finds time-pos unavailable.
+        assertFalse(
+            PlayerNextEpisodeRules.resolveMpvPlaybackEnded(
+                eofReached = false,
+                timePosMs = durationMs - 800L,
+                durationMs = durationMs,
+                wasEnded = false,
+                lastTimePosMs = durationMs - 2_000L,
+            )
+        )
+        assertTrue(
+            PlayerNextEpisodeRules.resolveMpvPlaybackEnded(
+                eofReached = false,
+                timePosMs = null,
+                durationMs = durationMs,
+                wasEnded = false,
+                lastTimePosMs = durationMs - 800L,
+            )
+        )
+    }
+
+    @Test
+    fun `mpv seek backward clears a latched end`() {
+        val durationMs = 24 * 60_000L
+        assertFalse(
+            PlayerNextEpisodeRules.resolveMpvPlaybackEnded(
+                eofReached = false,
+                timePosMs = durationMs - 30_000L,
+                durationMs = durationMs,
+                wasEnded = true,
+                lastTimePosMs = durationMs - 200L,
+            )
+        )
+        assertFalse(
+            PlayerNextEpisodeRules.resolveMpvPlaybackEnded(
+                eofReached = true,
+                timePosMs = durationMs - 30_000L,
+                durationMs = durationMs,
+                wasEnded = true,
+                lastTimePosMs = durationMs - 200L,
+            )
+        )
+    }
+
+    @Test
+    fun `details episode list is adopted only when the catalog list has no successor`() {
+        val current = listOf(ep(1, 1), ep(1, 2))
+        val supplied = listOf(ep(1, 1, "tt:1:1"), ep(1, 2, "tt:1:2"))
+        assertFalse(
+            PlayerNextEpisodeRules.shouldAdoptSuppliedEpisodeList(
+                currentVideos = current,
+                suppliedVideos = supplied,
+                currentSeason = 1,
+                currentEpisode = 1,
+                currentVideoId = "s1e1",
+            )
+        )
+        assertTrue(
+            PlayerNextEpisodeRules.shouldAdoptSuppliedEpisodeList(
+                currentVideos = emptyList(),
+                suppliedVideos = supplied,
+                currentSeason = 1,
+                currentEpisode = 1,
+                currentVideoId = "tt:1:1",
+            )
+        )
+        assertFalse(
+            PlayerNextEpisodeRules.shouldAdoptSuppliedEpisodeList(
+                currentVideos = emptyList(),
+                suppliedVideos = listOf(ep(1, 1, "tt:1:1")),
+                currentSeason = 1,
+                currentEpisode = 1,
+                currentVideoId = "tt:1:1",
+            )
+        )
+    }
+
+    @Test
     fun `episode identity falls back to stremio video id`() {
         assertEquals(
             2 to 9,
