@@ -2,6 +2,7 @@ package com.sluggyard.tv.data.repository
 
 import android.os.SystemClock
 import android.util.Log
+import com.sluggyard.tv.core.player.PlaybackActivity
 import com.sluggyard.tv.BuildConfig
 import com.sluggyard.tv.core.profile.ProfileManager
 import com.sluggyard.tv.core.network.NetworkResult
@@ -1001,7 +1002,8 @@ class TraktProgressService @Inject constructor(
     private fun refreshTicker(): Flow<Unit> = flow {
         while (true) {
             delay(refreshIntervalMs)
-            emit(Unit)
+            // Nobody sees Continue Watching during a film; leave the box to the video.
+            if (!PlaybackActivity.playing) emit(Unit)
         }
     }
 

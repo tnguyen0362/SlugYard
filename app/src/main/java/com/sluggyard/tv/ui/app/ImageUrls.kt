@@ -54,6 +54,27 @@ fun preferLargePosterUrl(url: String?): String? {
     return tmdbSize(url, posterWidth = 780, backdropWidth = 1280)
 }
 
+/**
+ * Poster just large enough for a card [widthPx] wide. The large file is eight times the download of
+ * the small one and looks the same at card size, which is what made grids and search fill slowly.
+ */
+fun cardPosterUrl(url: String?, widthPx: Int): String? {
+    val large = preferLargePosterUrl(url) ?: return null
+    return when {
+        "images.metahub.space/poster/" in large -> when {
+            widthPx <= 300 -> large.replace("/poster/large/", "/poster/small/")
+            widthPx <= 500 -> large.replace("/poster/large/", "/poster/medium/")
+            else -> large
+        }
+        "image.tmdb.org" in large -> when {
+            widthPx <= 342 -> large.replace("/t/p/w780/", "/t/p/w342/")
+            widthPx <= 500 -> large.replace("/t/p/w780/", "/t/p/w500/")
+            else -> large
+        }
+        else -> large
+    }
+}
+
 fun preferTvBackdropUrl(url: String?): String? {
     if (url.isNullOrBlank()) return url
     if (isTraktMediaHost(url)) return upgradeTraktImageSize(url)

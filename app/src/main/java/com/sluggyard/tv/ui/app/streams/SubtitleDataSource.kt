@@ -76,7 +76,7 @@ class SubtitleDataSource(
                 is AddonFanoutResult.Success -> if (result.value.isEmpty()) {
                     SubtitleGroupState.Empty
                 } else {
-                    SubtitleGroupState.Content(rankSubtitles(result.value, langs).take(MAX_SUBTITLES_PER_ADDON))
+                    SubtitleGroupState.Content(rankSubtitles(result.value, langs, video?.filename).take(MAX_SUBTITLES_PER_ADDON))
                 }
                 is AddonFanoutResult.Failure -> SubtitleGroupState.Error("This addon could not load subtitles")
             }
@@ -91,7 +91,11 @@ class SubtitleDataSource(
  * best-quality-first ordering (ASS > SRT > VTT > other) so the per-addon cap
  * keeps the useful rows.
  */
-private fun rankSubtitles(tracks: List<AddonSubtitleTrack>, langs: List<String>?): List<AddonSubtitleTrack> {
+internal fun rankSubtitles(
+    tracks: List<AddonSubtitleTrack>,
+    langs: List<String>?,
+    playingFile: String? = null,
+): List<AddonSubtitleTrack> {
     val targets = langs?.map { it.trim().lowercase() }?.toSet().orEmpty()
     val filtered = if (targets.isEmpty()) {
         tracks
@@ -100,8 +104,40 @@ private fun rankSubtitles(tracks: List<AddonSubtitleTrack>, langs: List<String>?
         // so a literal compare dropped every row and "scoped" search was always empty.
         tracks.filter { track -> targets.any { PlayerSubtitleUtils.matchesLanguageCode(track.language, it) } }
     }
-    return filtered.sortedWith(compareByDescending { formatPriority(it.format) })
+    val playing = playingFile?.let(::releaseTokens).orEmpty()
+    return filtered.sortedWith(
+        compareByDescending<AddonSubtitleTrack> { it.madeForThisFile }
+            .thenByDescending { releaseCloseness(it.releaseName, playing) }
+            .thenByDescending { formatPriority(it.format) },
+    )
 }
+
+/**
+ * How likely a subtitle timed for [releaseName] also fits the playing file. Cuts of a show differ by
+ * who published it, so the service and the group say more than anything else in the name.
+ */
+internal fun releaseCloseness(releaseName: String?, playing: Set<String>): Int {
+    if (releaseName == null || playing.isEmpty()) return 0
+    return releaseTokens(releaseName).intersect(playing).sumOf { token ->
+        when (token) {
+            in STREAMING_SERVICES -> 20
+            in SOURCE_KINDS -> 10
+            in COMMON_TAGS -> 1
+            else -> 0
+        }
+    } + if (releaseGroup(releaseName)?.let { it in playing } == true) 40 else 0
+}
+
+internal fun releaseTokens(name: String): Set<String> =
+    name.lowercase().replace("web-dl", "webdl").replace("blu-ray", "bluray").split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }.toSet()
+
+private fun releaseGroup(name: String): String? =
+    name.trim().substringAfterLast('-', "").lowercase().split(Regex("[^a-z0-9]+")).firstOrNull { it.length > 2 }
+
+private val STREAMING_SERVICES =
+    setOf("nf", "amzn", "dsnp", "viu", "viki", "tving", "iq", "wavve", "kcw", "hulu", "max", "hmax", "atvp", "pcok", "pmtp", "cr", "friday")
+private val SOURCE_KINDS = setOf("webdl", "webrip", "bluray", "remux", "hdtv", "dvdrip")
+private val COMMON_TAGS = setOf("1080p", "2160p", "720p", "extended", "uncut")
 
 private fun formatPriority(format: String?): Int = when (format?.trim()?.lowercase()) {
     "ass", "ssa" -> 5

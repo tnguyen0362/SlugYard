@@ -56,10 +56,10 @@ object SlugYardTvMetrics {
     val PanelInset = 14.dp
     val ShelfTitleGap = 12.dp
 
-    /** Collapsed side menu. Root screens start their content at [RailContentStart]. */
-    val RailWidth = 64.dp
-    val RailExpandedWidth = 204.dp
-    val RailContentStart = 80.dp
+    /** Floating menu across the top of every main screen; content starts at [TopBarContentTop]. */
+    val TopBarInset = 16.dp
+    val TopBarHeight = 44.dp
+    val TopBarContentTop = 84.dp
 
     /** Fixed title area above the Home shelves. */
     val HomeSpotlightHeight = 252.dp

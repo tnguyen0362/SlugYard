@@ -1,6 +1,7 @@
 package com.sluggyard.tv.ui.app.player
 
 import com.sluggyard.tv.ui.design.glassPanel
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -222,12 +223,10 @@ fun PlayerTrackOverlay(
                 }
                 state.addonSubtitles.forEachIndexed { ordinal, subtitle ->
                     val language = subtitle.getDisplayLanguage()
-                    val format = subtitleFormatTag(subtitle.format, subtitle.url)
-                    val (title, detail) = PlayerSubtitleUtils.formatSubtitleTrackLabel(
-                        languageDisplay = language,
-                        formatTag = format,
-                        name = listOfNotNull(subtitle.addonName, subtitle.format).joinToString(" "),
-                    )
+                    // The release it was timed for is what tells ten "English" rows apart.
+                    val title = "$language online"
+                    val detail = subtitle.releaseName?.replace('.', ' ')?.replace('_', ' ')
+                        ?: subtitle.addonName
                     add(
                         SubtitleChoice(
                             key = "addon:$ordinal:${subtitle.id}:${subtitle.url}",
@@ -239,7 +238,7 @@ fun PlayerTrackOverlay(
                         ),
                     )
                 }
-            }.sortedWith(compareBy<SubtitleChoice> { it.language.lowercase() }.thenBy { it.title })
+            }.sortedBy { it.language.lowercase() }
 
             // Size and position stay on this sheet so the picture above shows the
             // result. Colors and outline stay on Style.
@@ -620,12 +619,6 @@ private fun subtitleCodecTag(codec: String?, sampleMimeType: String?, name: Stri
         trackTitle = name,
     ) ?: "Text"
 
-private fun subtitleFormatTag(format: String?, url: String): String =
-    PlayerSubtitleUtils.classifySubtitleFormat(
-        url = url,
-        declaredFormat = format,
-    ) ?: "Text"
-
 @Composable
 private fun TrackRow(
     title: String,
@@ -657,6 +650,8 @@ private fun TrackRow(
                     it,
                     style = MaterialTheme.typography.labelMedium,
                     color = if (focused) SlugYardPalette.OnFocusMuted else SlugYardPalette.OnCanvasMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

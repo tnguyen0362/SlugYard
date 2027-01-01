@@ -52,7 +52,6 @@ internal fun SettingsTwoPane(
     selected: SettingsSection,
     onSelected: (SettingsSection) -> Unit,
     entryFocusRequester: FocusRequester,
-    onExitLeft: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable (SettingsSection) -> Unit,
 ) {
@@ -72,7 +71,7 @@ internal fun SettingsTwoPane(
         modifier = modifier
             .fillMaxSize()
             .background(SlugYardPalette.Canvas)
-            .padding(start = SlugYardTvMetrics.RailContentStart),
+            .padding(start = SlugYardTvMetrics.ScreenHorizontalInset, top = SlugYardTvMetrics.TopBarContentTop - 34.dp),
     ) {
         Column(
             modifier = Modifier
@@ -81,7 +80,6 @@ internal fun SettingsTwoPane(
                 .onPreviewKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when (event.key) {
-                        Key.DirectionLeft -> { onExitLeft(); true }
                         // The pane opens at its first setting, not at whatever is level with the section.
                         Key.DirectionRight -> runCatching { paneFocusRequester.requestFocus() }.getOrDefault(false)
                         else -> false

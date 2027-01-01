@@ -18,6 +18,13 @@
         android:name="android.software.leanback"
         android:required="false" />
 
+    <!-- Without this, Android 11 and later hide the voice input app from us. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+    </queries>
+
     <application
         android:name=".SlugYardApplication"
         android:allowBackup="false"

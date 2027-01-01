@@ -1,6 +1,7 @@
 package com.sluggyard.tv.ui.app.player
 
 import com.sluggyard.tv.ui.design.glassPanel
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -149,6 +151,7 @@ fun PlayerSecondaryOverlayV2(
     // Only seed focus when the panel / first content appears — not on every
     // sourceLoading flip or ranked-list refresh (that stole D-pad scroll).
     // Only once per panel: changing season reloads the list, and the cursor belongs on the season.
+    var panelFocused by remember(state.panel) { mutableStateOf(false) }
     var contentSeeded by remember(state.panel) { mutableStateOf(false) }
     LaunchedEffect(state.panel, hasFirstContent) {
         if (contentSeeded) return@LaunchedEffect
@@ -172,6 +175,7 @@ fun PlayerSecondaryOverlayV2(
                 .padding(SlugYardTvMetrics.PanelInset)
                 .fillMaxHeight()
                 .width(620.dp)
+                .onFocusChanged { panelFocused = it.hasFocus }
                 .glassPanel(RoundedCornerShape(SlugYardTvMetrics.SheetCornerRadius))
                 .padding(start = 24.dp, end = 24.dp, top = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -209,7 +213,7 @@ fun PlayerSecondaryOverlayV2(
             when (state.panel) {
                 PlayerSecondaryPanel.SOURCES,
                 PlayerSecondaryPanel.EPISODE_SOURCES,
-                -> SourceContent(state, actions, firstFocusRequester)
+                -> SourceContent(state, actions, firstFocusRequester, { panelFocused })
 
                 PlayerSecondaryPanel.EPISODES -> EpisodeContent(state, actions, firstFocusRequester)
                 PlayerSecondaryPanel.HIDDEN -> Unit
@@ -223,6 +227,7 @@ private fun ColumnScope.SourceContent(
     state: PlayerSecondaryState,
     actions: PlayerSecondaryActionsV2,
     firstFocusRequester: FocusRequester,
+    panelHasFocus: () -> Boolean,
 ) {
     val addonNames = state.sourceGroups.map(StreamGroup::addonName).distinct()
     if (addonNames.size > 1) {
@@ -252,9 +257,12 @@ private fun ColumnScope.SourceContent(
     // Keep the last ranked list visible while re-ranking. Identity ignores cache-state churn
     // (probe spam) so we don't re-sort hundreds of rows on every TorBox tick.
     var candidates by remember(state.panel) { mutableStateOf<List<StreamCandidate>>(emptyList()) }
+    // "None found" may only be said about a list that has actually been worked out.
+    var ranking by remember(state.panel) { mutableStateOf(true) }
     // Drop the previous All/addon list immediately on chip change so stale rows aren't clickable.
     LaunchedEffect(state.selectedSourceAddon) {
         candidates = emptyList()
+        ranking = true
     }
     val rankingIdentity = remember(
         state.sourceGroups,
@@ -277,6 +285,7 @@ private fun ColumnScope.SourceContent(
         state.preferredAudioLayout,
         state.digitalReleaseStatus,
     ) {
+        ranking = true
         val next = withContext(Dispatchers.Default) {
             val values = state.sourceGroups
                 .filter { state.selectedSourceAddon == null || it.addonName == state.selectedSourceAddon }
@@ -308,14 +317,7 @@ private fun ColumnScope.SourceContent(
             )
         }
         candidates = next
-    }
-    // A version that fails leaves the list together with the cursor; move on to the next best one.
-    var handledFailures by remember(state.panel) { mutableStateOf(state.failedSourceIds.size) }
-    LaunchedEffect(candidates, state.failedSourceIds) {
-        if (state.failedSourceIds.size <= handledFailures || candidates.isEmpty()) return@LaunchedEffect
-        if (candidates.any { it.id in state.failedSourceIds }) return@LaunchedEffect
-        handledFailures = state.failedSourceIds.size
-        firstFocusRequester.requestPlayerFocus()
+        ranking = false
     }
     // Different sources can reuse an id, and a repeated key crashes the list.
     val keyedCandidates = remember(candidates) {
@@ -325,8 +327,24 @@ private fun ColumnScope.SourceContent(
             (if (repeat == 0) candidate.id else "${candidate.id}~$repeat") to candidate
         }
     }
-    var seededInitialFocus by remember(state.panel) { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    // The list re-sorts while sources are still answering. The cursor stays on the version the
+    // viewer picked out, or on the best one if they have not moved yet.
+    var cursorKey by remember(state.panel) { mutableStateOf<String?>(null) }
+    var listHasFocus by remember(state.panel) { mutableStateOf(false) }
+    var movedByViewer by remember(state.panel) { mutableStateOf(false) }
+    val targetIndex = keyedCandidates.indexOfFirst { it.first == cursorKey }
+        .takeIf { movedByViewer && it >= 0 } ?: 0
+    LaunchedEffect(keyedCandidates) {
+        if (keyedCandidates.isEmpty()) return@LaunchedEffect
+        val wasInList = listHasFocus
+        repeat(2) { withFrameNanos { } }
+        // Leave the cursor alone when it is on a filter or a button.
+        if (cursorKey != null && !wasInList && panelHasFocus()) return@LaunchedEffect
+        if (listState.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) listState.scrollToItem(targetIndex)
+        if (targetIndex == 0) listState.scrollToItem(0)
+        firstFocusRequester.requestPlayerFocus()
+    }
     // Keep feedback visible while candidates remain listed (prepare can take ~45s on TorBox).
     if (state.sourceError != null) {
         Text(state.sourceError, color = SlugYardPalette.Danger)
@@ -339,33 +357,33 @@ private fun ColumnScope.SourceContent(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .onFocusChanged { listHasFocus = it.hasFocus }
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown) movedByViewer = true
+                    false
+                }
                 // Keep D-pad Up/Down inside the list so focus at the bottom can walk back up.
                 .focusGroup(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            itemsIndexed(keyedCandidates, key = { _, keyed -> keyed.first }) { index, (_, candidate) ->
-                val isFirst = index == 0
+            itemsIndexed(keyedCandidates, key = { _, keyed -> keyed.first }) { index, (key, candidate) ->
                 VersionItem(
                     stream = candidate,
                     onClick = { actions.onSelectSource(candidate) },
-                    focusRequester = firstFocusRequester.takeIf { isFirst },
+                    focusRequester = firstFocusRequester.takeIf { index == targetIndex },
                     qualityWidth = 132.dp,
-                    modifier = if (isFirst) {
-                        Modifier.onGloballyPositioned {
-                            if (!seededInitialFocus) {
-                                seededInitialFocus = true
-                                runCatching { firstFocusRequester.requestFocus() }
-                            }
+                    modifier = Modifier.onFocusChanged {
+                        if (it.isFocused) {
+                            cursorKey = key
                         }
-                    } else {
-                        Modifier
                     },
                 )
             }
         }
     } else {
         val message = when {
-            state.sourceLoading ||
+            ranking && state.sourceError == null ||
+                state.sourceLoading ||
                 state.sourceGroups.any { it.state is StreamGroupState.Loading } ->
                 "Looking for versions"
             state.sourceError != null -> state.sourceError

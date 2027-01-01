@@ -44,6 +44,10 @@ data class AddonSubtitleTrack(
     val language: String?,
     val url: String,
     val format: String? = null,
+    /** Video release this was timed for, when the source says. */
+    val releaseName: String? = null,
+    /** The source recognised the exact file being played. */
+    val madeForThisFile: Boolean = false,
 )
 
 /** Decodes only documented response fields and ignores addon-specific extra data safely. */
@@ -122,16 +126,24 @@ object StremioResponseDecoder {
         )
     }
 
+    private val SUBTITLE_EXTENSIONS = setOf("srt", "vtt", "ass", "ssa", "sub", "sup", "ttml", "dfxp", "webvtt")
+
     private fun subtitle(index: Int, element: JsonElement): AddonSubtitleTrack? {
         val objectValue = element as? JsonObject ?: return null
         val url = objectValue.string("url")?.takeIf(String::isNotBlank) ?: return null
+        val fileName = objectValue.string("subtitleFileName")?.trim()?.takeIf(String::isNotEmpty)
         return AddonSubtitleTrack(
             id = objectValue.string("id")?.takeIf(String::isNotBlank) ?: "$index:$url",
             language = objectValue.string("lang") ?: objectValue.string("language"),
             url = url,
             format = objectValue.string("format")
-                ?: url.substringBefore('?').substringBefore('#').substringAfterLast('.', "")
-                    .takeIf { it.isNotBlank() },
+                // Only a real file ending: the last dot can also be the one in "strem.io/en/download".
+                ?: sequenceOf(fileName.orEmpty(), url.substringBefore('?').substringBefore('#').substringAfterLast('/'))
+                    .map { it.substringAfterLast('.', "").lowercase() }
+                    .firstOrNull { it in SUBTITLE_EXTENSIONS },
+            releaseName = objectValue.string("movieReleaseName")?.trim()?.takeIf(String::isNotEmpty)
+                ?: fileName?.substringBeforeLast('.'),
+            madeForThisFile = objectValue.string("m") == "h",
         )
     }
 

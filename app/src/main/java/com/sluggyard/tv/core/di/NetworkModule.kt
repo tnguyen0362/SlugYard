@@ -348,6 +348,16 @@ object NetworkModule {
 
     @Provides
     @Singleton
+    fun provideTheIntroDbApi(okHttpClient: OkHttpClient, moshi: Moshi): com.sluggyard.tv.data.remote.api.TheIntroDbApi =
+        Retrofit.Builder()
+            .baseUrl("https://api.theintrodb.org/")
+            .client(okHttpClient)
+            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .build()
+            .create(com.sluggyard.tv.data.remote.api.TheIntroDbApi::class.java)
+
+    @Provides
+    @Singleton
     @Named("aniSkip")
     fun provideAniSkipRetrofit(okHttpClient: OkHttpClient, moshi: Moshi): Retrofit =
         Retrofit.Builder()

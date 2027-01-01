@@ -11,6 +11,8 @@ data class Subtitle(
     val addonName: String,
     val addonLogo: String?,
     val format: String? = null,
+    /** Video release this was timed for. */
+    val releaseName: String? = null,
 ) {
     fun getDisplayLanguage(): String = languageCodeToName(lang)
 

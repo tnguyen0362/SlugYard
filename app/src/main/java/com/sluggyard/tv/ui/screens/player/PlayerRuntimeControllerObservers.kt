@@ -150,6 +150,17 @@ internal fun PlayerRuntimeController.setAddonSubtitles(
             addonSubtitlesError = error,
         )
     }
+    // The file had no subtitles in the viewer's language: use one of these.
+    if (!stillLoading && subtitles.isNotEmpty() && hasRenderedFirstFrame) {
+        tryAutoSelectPreferredSubtitleFromAvailableTracks()
+    }
+}
+
+/** Puts back the online subtitle the viewer was reading before a reconnect or a source switch. */
+internal fun PlayerRuntimeController.reapplyChosenSubtitle() {
+    val subtitle = reapplyAddonSubtitle ?: return
+    reapplyAddonSubtitle = null
+    selectAddonSubtitle(subtitle)
 }
 
 internal fun PlayerRuntimeController.beginRewriteSubtitleSearch() {

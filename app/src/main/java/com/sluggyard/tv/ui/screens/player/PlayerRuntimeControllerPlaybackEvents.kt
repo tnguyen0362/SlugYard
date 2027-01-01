@@ -39,7 +39,7 @@ internal const val AUDIO_DELAY_MAX_MS = 3000
 internal const val AUDIO_DELAY_STEP_MS = 25
 
 /** Controls auto-hide delay for the player controls bar. */
-private const val CONTROLS_AUTO_HIDE_MS = 3_000L
+private const val CONTROLS_AUTO_HIDE_MS = 5_000L
 /** Interval at which watch progress is periodically persisted. */
 private const val WATCH_PROGRESS_SAVE_INTERVAL_MS = 10_000L
 /** Minimum position delta (ms) before a periodic progress save is triggered. */
@@ -304,6 +304,7 @@ private fun PlayerRuntimeController.sampleMpvProgress() {
                     "host=${currentStreamUrl.playbackEventsHost()}"
             )
             finishLoadingDiagnostics("mpv_first_frame_ready")
+            reapplyChosenSubtitle()
             if (_uiState.value.postPlayDismissedForCurrentEpisode) {
                 _uiState.update { it.copy(postPlayDismissedForCurrentEpisode = false) }
             }
@@ -1008,7 +1009,7 @@ fun PlayerRuntimeController.scheduleHideControls() {
     hideControlsJob = scope.launch {
         delay(CONTROLS_AUTO_HIDE_MS)
         val s = _uiState.value
-        val anyOverlayOpen = s.showAudioOverlay || s.showSubtitleOverlay ||
+        val anyOverlayOpen = hostSheetOpen || s.showAudioOverlay || s.showSubtitleOverlay ||
             s.showSubtitleStylePanel || s.showSpeedDialog || s.showMoreDialog ||
             s.showSubtitleDelayOverlay || s.showSubtitleTimingDialog ||
             s.showEpisodesPanel || s.showSourcesPanel || s.showStreamInfoOverlay

@@ -64,6 +64,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -90,6 +91,7 @@ import com.sluggyard.tv.ui.design.TvEaseOut
 import com.sluggyard.tv.ui.design.tvLift
 import com.sluggyard.tv.ui.design.SlugYardTvMetrics
 import com.sluggyard.tv.ui.app.preferCardBackdropUrl
+import com.sluggyard.tv.ui.app.cardPosterUrl
 import com.sluggyard.tv.ui.app.preferLargePosterUrl
 import com.sluggyard.tv.ui.app.preferTvBackdropUrl
 import com.sluggyard.tv.ui.app.requestFocusReliably
@@ -210,10 +212,10 @@ private fun rememberHomeHorizontalBringIntoViewSpec(): BringIntoViewSpec {
     }
 }
 
-/** Left edge of Home content, clear of the collapsed side menu. */
-private val HomeContentStart = SlugYardTvMetrics.RailContentStart
-/** Shelves are clipped at the menu edge so posters never slide behind its icons. */
-private val HomeShelfInset = HomeContentStart - SlugYardTvMetrics.RailWidth
+private val StayPut: () -> Unit = {}
+
+private val HomeContentStart = SlugYardTvMetrics.ScreenHorizontalInset
+private val HomeShelfInset = HomeContentStart
 
 private val HomeShelfTitleHeight = 26.dp
 /** Shelf title plus its gap: what sits above the cards when a shelf is pinned. */
@@ -221,6 +223,9 @@ private val HomeShelfTitleBlock = HomeShelfTitleHeight + SlugYardTvMetrics.Shelf
 private val HomeShelfTrailingGap = 24.dp
 
 /** Wait for the cursor to rest before loading full-screen art, so a fast scroll loads none. */
+/** How long the cursor must rest on a card before it opens. */
+private const val HomeExpandRestMs = 90L
+
 private const val HomeSpotlightSettleMs = 180L
 
 /** Focused Home tiles expand to a real ~16:9 layout width (pushes neighbors — no overlap). */
@@ -342,8 +347,10 @@ fun HomeScreen(
     onContinueWatchingLongPress: ((HomePoster) -> Unit)? = null,
     /** The side menu hands focus back through this; it returns to the last highlighted poster. */
     contentFocusRequester: FocusRequester,
-    /** Left from the first poster of a row. */
-    onExitLeft: () -> Unit,
+    /** Up from the first row. */
+    onExitUp: () -> Unit,
+    /** Full-screen picture now showing, for surfaces that float over it. */
+    onArtworkChanged: (String?) -> Unit = {},
     /** False while something else (splash, side menu) owns focus. */
     requestInitialFocus: Boolean = true,
     /** Home shelves open to landscape on focus unless the viewer turned that off. */
@@ -421,9 +428,8 @@ fun HomeScreen(
                 ?.takeIf { homeRowSupportsLandscape(it.id) }
                 ?: continue
             val poster = row.posters.getOrNull(focusMemory.posterIndexByRow[row.id] ?: 0) ?: continue
-            val posterUrl = preferLargePosterUrl(poster.imageUrl)
             val url = preferCardBackdropUrl(poster.backdropUrl)
-                ?.takeIf { it.isNotBlank() && it != posterUrl }
+                ?.takeIf { it.isNotBlank() && it != poster.imageUrl }
                 ?: continue
             if (landscapeReadyInMemory(context, poster.id, url, verticalWarmPixels)) continue
             loader.execute(
@@ -471,7 +477,7 @@ fun HomeScreen(
                 .background(SlugYardPalette.Canvas)
                 .onPreviewKeyEvent { focusMemory.userMoved = true; false },
         ) {
-            HomeSpotlightArea(poster = restingPoster, loadSpotlight = loadSpotlight)
+            HomeSpotlightArea(restingPoster, loadSpotlight, onArtworkChanged)
             Box(
                 modifier = Modifier
                     .size(1.dp)
@@ -492,14 +498,14 @@ fun HomeScreen(
                     message = state.statusMessage,
                     onRetry = onRetry,
                     focusRequester = emptyFocusRequester,
-                    onExitLeft = onExitLeft,
+                    onExitUp = onExitUp,
                 )
             }
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = SlugYardTvMetrics.RailWidth, top = SlugYardTvMetrics.HomeSpotlightHeight)
+                    .padding(top = SlugYardTvMetrics.HomeSpotlightHeight)
                     .dpadRepeatThrottle(),
                 // Room for the last shelf to reach the pinned position.
                 contentPadding = PaddingValues(bottom = 96.dp),
@@ -507,7 +513,7 @@ fun HomeScreen(
                 itemsIndexed(items = state.rows, key = { _, row -> row.id }) { index, row ->
                     val isContinueWatching = row.id == "continue_watching"
                     val onUp: () -> Unit = {
-                        if (index > 0) scope.launch { focusRow(index - 1) }
+                        if (index > 0) scope.launch { focusRow(index - 1) } else onExitUp()
                     }
                     val onDown: () -> Unit = {
                         if (index < state.rows.lastIndex) scope.launch { focusRow(index + 1) }
@@ -532,7 +538,6 @@ fun HomeScreen(
                         onFocusDown = onDown,
                         onPrepareFocusUp = { if (index > 0) prepare(index - 1) },
                         onPrepareFocusDown = { if (index < state.rows.lastIndex) prepare(index + 1) },
-                        onExitLeft = onExitLeft,
                         focusedRowIdState = focusedRowIdState,
                         focusMemory = focusMemory,
                         onPosterFocused = { focusedPoster = it },
@@ -562,6 +567,7 @@ fun HomeScreen(
 private fun HomeSpotlightArea(
     poster: HomePoster?,
     loadSpotlight: suspend (HomePoster) -> HomeSpotlight?,
+    onArtworkChanged: (String?) -> Unit,
 ) {
     var shown by remember { mutableStateOf<Pair<HomePoster, HomeSpotlight>?>(null) }
     LaunchedEffect(poster) {
@@ -579,6 +585,7 @@ private fun HomeSpotlightArea(
                 ?: titleBackdropUrl(shownPoster.parentId ?: shownPoster.id),
         )
     }
+    LaunchedEffect(backdropUrl) { onArtworkChanged(backdropUrl) }
     Crossfade(targetState = backdropUrl, animationSpec = tween(260), label = "home backdrop") { url ->
         if (url != null) {
             AsyncImage(
@@ -604,26 +611,28 @@ private fun HomeSpotlightArea(
         val (shownPoster, spotlight) = current ?: return@Crossfade
         Column(
             modifier = Modifier
-                .padding(start = HomeContentStart, top = 30.dp)
+                .padding(start = HomeContentStart, top = HomeSpotlightTop)
                 .width(440.dp)
-                .height(SlugYardTvMetrics.HomeSpotlightHeight - 30.dp),
+                .height(SlugYardTvMetrics.HomeSpotlightHeight - HomeSpotlightTop - HomeSpotlightGap),
+            // Sits on the shelf it describes, however much there is to say.
+            verticalArrangement = Arrangement.Bottom,
         ) {
             TitleLogo(
                 logoUrl = spotlight.logoUrl,
                 title = shownPoster.title,
-                modifier = Modifier.width(310.dp).height(84.dp),
+                modifier = Modifier.width(330.dp).height(88.dp),
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
             val facts = buildList {
                 continueWatchingLabel(shownPoster)?.let(::add)
                 spotlight.metadata?.replace(OpenYearRange, "$1")?.let(::add) ?: shownPoster.contentGenres?.let(::add)
                 shownPoster.ratingLabel?.let { add("${shownPoster.ratingSource.orEmpty()} $it".trim()) }
-            }.joinToString("   ")
+            }.joinToString("  ·  ") { it.replace("   ", "  ·  ") }
             if (facts.isNotBlank()) {
                 Text(
                     facts,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = SlugYardPalette.OnCanvas,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color(0xB3FFFFFF),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -633,8 +642,8 @@ private fun HomeSpotlightArea(
                 Text(
                     it,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFFD5D5D8),
-                    maxLines = 3,
+                    color = Color(0xE6FFFFFF),
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -645,16 +654,19 @@ private fun HomeSpotlightArea(
 /** "2024–" for a running show reads like a typo from the couch. */
 private val OpenYearRange = Regex("""\b(\d{4})\s*[–-](?!\s*\d)""")
 
-private val HomeSideScrim = Brush.horizontalGradient(
-    0f to SlugYardPalette.Canvas.copy(alpha = 0.95f),
-    0.34f to SlugYardPalette.Canvas.copy(alpha = 0.72f),
-    0.68f to Color.Transparent,
-)
-private val HomeBottomScrim = Brush.verticalGradient(
-    0.28f to Color.Transparent,
-    0.62f to SlugYardPalette.Canvas.copy(alpha = 0.88f),
-    0.92f to SlugYardPalette.Canvas,
-)
+private val HomeSpotlightTop = 62.dp
+private val HomeSpotlightGap = 16.dp
+
+/** Eased steps; a straight fade shows a visible edge where it ends. */
+private fun canvasFade(from: Float, to: Float, strongest: Float): Array<Pair<Float, Color>> =
+    Array(9) { step ->
+        val t = step / 8f
+        val eased = t * t * (3 - 2 * t)
+        (from + (to - from) * t) to SlugYardPalette.Canvas.copy(alpha = strongest * eased)
+    }
+
+private val HomeSideScrim = Brush.horizontalGradient(*canvasFade(0.62f, 0f, 0.86f).reversedArray())
+private val HomeBottomScrim = Brush.verticalGradient(*canvasFade(0.18f, 0.82f, 1f))
 
 /** "S2 E4, 31 min left" for something started, "Next: S2 E5" for the episode after a finished one. */
 internal fun continueWatchingLabel(poster: HomePoster): String? {
@@ -674,16 +686,16 @@ private fun HomeStatusPanel(
     message: String?,
     onRetry: () -> Unit,
     focusRequester: FocusRequester,
-    onExitLeft: () -> Unit,
+    onExitUp: () -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(start = HomeContentStart, end = SlugYardTvMetrics.ScreenHorizontalInset)
             .onPreviewKeyEvent { event ->
-                val left = event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft
-                if (left) onExitLeft()
-                left
+                val up = event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp
+                if (up) onExitUp()
+                up
             },
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
     ) {
@@ -717,7 +729,6 @@ private fun PosterRow(
     onPrepareFocusDown: (suspend () -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
     expandOnFocus: Boolean = true,
-    onExitLeft: () -> Unit,
     focusedRowIdState: MutableState<String?>? = null,
     focusMemory: HomeFocusMemory,
     onPosterFocused: (HomePoster) -> Unit,
@@ -748,9 +759,8 @@ private fun PosterRow(
     val rowOwnsFocus = focusedRowIdState?.value == row.id
 
     fun scheduleBackdropWarm(poster: HomePoster) {
-        val posterUrl = preferLargePosterUrl(poster.imageUrl)
         val url = preferCardBackdropUrl(poster.backdropUrl)
-            ?.takeIf { it.isNotBlank() && it != posterUrl }
+            ?.takeIf { it.isNotBlank() && it != poster.imageUrl }
             ?: return
         val requestKey = homeBackdropMemoryCacheKey(poster.id, url, landscapePrefetchPixels)
         if (landscapeReadyInMemory(context, poster.id, url, landscapePrefetchPixels)) return
@@ -804,7 +814,7 @@ private fun PosterRow(
     LaunchedEffect(row.id, focusedPosterIndex, row.posters, posterPrefetchDecode) {
         val loader = context.imageLoader
         fun enqueuePortrait(poster: HomePoster) {
-            val url = preferLargePosterUrl(poster.imageUrl) ?: return
+            val url = cardPosterUrl(poster.imageUrl, posterPrefetchPixels.width) ?: return
             loader.enqueue(
                 ImageRequest.Builder(context)
                     .data(url)
@@ -857,7 +867,7 @@ private fun PosterRow(
                 if (portraitFrom <= portraitTo) {
                     for (i in portraitFrom..portraitTo) {
                         val poster = row.posters[i]
-                        val url = preferLargePosterUrl(poster.imageUrl) ?: continue
+                        val url = cardPosterUrl(poster.imageUrl, posterPrefetchPixels.width) ?: continue
                         loader.enqueue(
                             ImageRequest.Builder(context)
                                 .data(url)
@@ -875,9 +885,9 @@ private fun PosterRow(
         Text(
             text = row.title,
             modifier = Modifier.padding(start = HomeShelfInset).height(HomeShelfTitleHeight),
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
-            color = SlugYardPalette.OnCanvas,
+            color = Color(0xD9FFFFFF),
             maxLines = 1,
         )
         Spacer(Modifier.height(SlugYardTvMetrics.ShelfTitleGap))
@@ -906,7 +916,8 @@ private fun PosterRow(
                         onFocusDown = onFocusDown,
                         onPrepareFocusUp = onPrepareFocusUp,
                         onPrepareFocusDown = onPrepareFocusDown,
-                        onExitLeft = onExitLeft.takeIf { index == 0 },
+                        // The row starts here; Left stays put.
+                        onExitLeft = StayPut.takeIf { index == 0 },
                         lockFocusRight = index == row.posters.lastIndex,
                         onFocusedChanged = { focused ->
                             if (focused) {
@@ -950,7 +961,7 @@ internal fun PosterCard(
     onFocusDown: (() -> Unit)? = null,
     onPrepareFocusUp: (suspend () -> Unit)? = null,
     onPrepareFocusDown: (suspend () -> Unit)? = null,
-    /** First poster of a row: Left opens the side menu. */
+    /** First poster of a row: where Left goes. */
     onExitLeft: (() -> Unit)? = null,
     /** When true, Right does not leave the shelf into header/nav (last poster). */
     lockFocusRight: Boolean = false,
@@ -993,8 +1004,11 @@ internal fun PosterCard(
         else preferCardBackdropUrl(poster.backdropUrl ?: titleBackdropUrl(poster.parentId ?: poster.id))
     }
     var landscapeArtFailed by remember(landscapeArt) { mutableStateOf(false) }
-    val posterUrl = remember(poster.id, poster.imageUrl, landscapeArt, landscapeArtFailed) {
-        landscapeArt?.takeUnless { landscapeArtFailed } ?: preferLargePosterUrl(poster.imageUrl)
+    var smallPosterFailed by remember(poster.imageUrl) { mutableStateOf(false) }
+    val posterUrl = remember(poster.id, poster.imageUrl, landscapeArt, landscapeArtFailed, smallPosterFailed, posterPixels) {
+        landscapeArt?.takeUnless { landscapeArtFailed }
+            ?: if (smallPosterFailed) preferLargePosterUrl(poster.imageUrl)
+            else cardPosterUrl(poster.imageUrl, posterPixels.width)
     }
     val landscapeUrl = remember(poster.id, poster.backdropUrl, expandOnFocus) {
         if (!expandOnFocus) null
@@ -1003,25 +1017,18 @@ internal fun PosterCard(
             ?.let { preferCardBackdropUrl(it) }
             ?.takeIf { it != posterUrl }
     }
-    // Seed painted from Coil memory when warm landed before this item recomposed (fast hop).
-    var landscapePainted by remember(poster.id, landscapeUrl, landscapePixels) {
-        mutableStateOf(
-            landscapeUrl != null &&
-                landscapeReadyInMemory(
-                    context,
-                    poster.id,
-                    landscapeUrl,
-                    landscapePixels,
-                ),
-        )
+    var landscapePainted by remember(poster.id, landscapeUrl, landscapePixels) { mutableStateOf(false) }
+    // Cards passed at speed only lift; the one the viewer stops on opens.
+    var rested by remember { mutableStateOf(false) }
+    LaunchedEffect(focused) {
+        if (focused) delay(HomeExpandRestMs)
+        rested = focused
     }
     val wantsLandscape = expandOnFocus && landscapeUrl != null
-    // Landscape focus is a strict rendering state, not a delayed portrait-to-landscape morph.
-    // Focus expands immediately and portrait art is removed in the same frame. A cache miss shows
-    // one full-width neutral landscape placeholder until the exact backdrop paints; it must never
-    // expose portrait art inside a landscape interaction.
+    // The frame opens only once its wide picture is painted, and the picture stays until the frame
+    // has closed again. The poster is always underneath, so an empty frame is never on screen.
     val artworkState = homeArtworkRenderState(
-        focused = focused,
+        focused = focused && rested,
         wantsLandscape = wantsLandscape,
         landscapePainted = landscapePainted,
     )
@@ -1034,9 +1041,12 @@ internal fun PosterCard(
     )
     val landscapeAlpha by animateFloatAsState(
         if (artworkState.showLandscape) 1f else 0f,
-        tween(if (artworkState.showLandscape) 140 else 90),
+        // Opens on the wide picture at once; closes to the poster when nearly poster sized again.
+        if (artworkState.showLandscape) tween(40) else tween(90, delayMillis = 100),
         label = "landscape alpha",
     )
+    val landscapeMounted = wantsLandscape && (focused || layoutWidth > cardWidth)
+    LaunchedEffect(landscapeMounted) { if (!landscapeMounted) landscapePainted = false }
     LaunchedEffect(focused) {
         onFocusedChanged?.invoke(focused)
     }
@@ -1134,8 +1144,8 @@ internal fun PosterCard(
                 .tvLift(
                     focused,
                     RoundedCornerShape(SlugYardTvMetrics.CardCornerRadius),
-                    // An opened landscape card already stands out by its width.
-                    scale = if (artworkState.expandLandscapeFrame) 1.04f else 1.08f,
+                    // A card that opens already stands out by its width.
+                    scale = if (wantsLandscape) 1.05f else 1.09f,
                 )
                 .background(SlugYardPalette.SurfaceElevated),
             contentAlignment = Alignment.Center,
@@ -1149,9 +1159,6 @@ internal fun PosterCard(
                 maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
             )
-            // Keep the portrait request mounted for the unfocused state, but make it fully
-            // transparent for the entire focused-landscape state. The render policy—not image
-            // callback timing—owns visibility, so a portrait decode can never flash on focus.
             if (posterUrl != null) {
                 composeKey(poster.id, posterUrl) {
                     var posterReloadToken by remember(poster.id, posterUrl) { mutableIntStateOf(0) }
@@ -1168,17 +1175,23 @@ internal fun PosterCard(
                     AsyncImage(
                         model = posterRequest,
                         contentDescription = null,
-                        // Portrait belongs only to the unfocused state. Remove it immediately on
-                        // landscape focus; never use it as a backdrop loading placeholder.
                         modifier = Modifier
-                            .size(cardWidth, cardHeight)
-                            .align(Alignment.Center)
-                            .alpha(if (artworkState.showPortrait || landscapeAlpha < 1f) 1f else 0f),
+                            .requiredSize(cardWidth, cardHeight)
+                            .graphicsLayer {
+                                // Covers the frame at any width while the wide picture fades.
+                                val cover = (layoutWidth / cardWidth).coerceAtLeast(1f)
+                                scaleX = cover
+                                scaleY = cover
+                            },
                         contentScale = ContentScale.Crop,
                         alignment = Alignment.Center,
                         onError = {
                             if (landscapeArt != null && !landscapeArtFailed) {
                                 landscapeArtFailed = true
+                                return@AsyncImage
+                            }
+                            if (!smallPosterFailed) {
+                                smallPosterFailed = true
                                 return@AsyncImage
                             }
                             val token = posterReloadToken
@@ -1223,7 +1236,7 @@ internal fun PosterCard(
             // Landscape mounts only while focused. Prefetch warms Coil memory for neighbors;
             // keeping a hidden AsyncImage on every composed tile was a major Up/Down cost
             // (N shelves × M cards × dual decode pipelines on mid-range TV SOCs).
-            if (wantsLandscape && focused) {
+            if (landscapeMounted) {
                 val activeLandscapeUrl = checkNotNull(landscapeUrl)
                 composeKey(poster.id, activeLandscapeUrl) {
                     var landscapeReloadToken by remember(poster.id, activeLandscapeUrl) { mutableIntStateOf(0) }

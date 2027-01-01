@@ -21,6 +21,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavBackStackEntry
+import com.sluggyard.tv.ui.util.languageCodeToName
 import com.sluggyard.tv.core.streamresolution.DebridService
 import com.sluggyard.tv.core.streamresolution.ManualResolutionResult
 import com.sluggyard.tv.core.streamresolution.ManualStreamResolutionCoordinator
@@ -125,6 +126,10 @@ fun RetainedPlayerHost(
     // player, hidden panels included, on every progress tick.
     val latestTimeline by viewModel.playbackTimeline.collectAsState()
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    DisposableEffect(Unit) {
+        com.sluggyard.tv.core.player.PlaybackActivity.playing = true
+        onDispose { com.sluggyard.tv.core.player.PlaybackActivity.playing = false }
+    }
     // Artwork from browsing is dead weight during a film; give that memory to the video buffer.
     LaunchedEffect(Unit) {
         coil3.SingletonImageLoader.get(appContext).memoryCache?.let { it.trimToSize(it.maxSize / 4) }
@@ -257,6 +262,9 @@ fun RetainedPlayerHost(
         val preferred = playerState.subtitleStyle.preferredLanguage.takeUnless { it.isBlank() || it == "none" }
         val scopedLangs = listOfNotNull(subtitleSearchLang ?: preferred)
 
+        // Whatever has arrived counts, even if another source never answers.
+        var arrived = emptyList<Subtitle>()
+
         suspend fun runSearch(langs: List<String>?): Pair<List<Subtitle>, Boolean> {
             var tracksOut = emptyList<Subtitle>()
             var finished = false
@@ -271,10 +279,12 @@ fun RetainedPlayerHost(
                                 addonName = group.addonName,
                                 addonLogo = null,
                                 format = track.format,
+                                releaseName = track.releaseName,
                             )
                         }
                     }.distinctBy(Subtitle::id)
                 tracksOut = tracks
+                if (tracks.isNotEmpty()) arrived = tracks
                 finished = !stillLoading
                 Log.d(
                     REWRITE_SUBTITLE_DIAGNOSTIC_TAG,
@@ -287,7 +297,12 @@ fun RetainedPlayerHost(
             return tracksOut to finished
         }
 
-        val scopedResult = withTimeoutOrNull(SUBTITLE_SEARCH_TIMEOUT_MS) { runSearch(scopedLangs) }
+        var scopedResult = withTimeoutOrNull(SUBTITLE_SEARCH_TIMEOUT_MS) { runSearch(scopedLangs) }
+        if (arrived.isEmpty()) {
+            // One dropped request is the usual reason for an empty answer; ask again before giving up.
+            kotlinx.coroutines.delay(1_500)
+            scopedResult = withTimeoutOrNull(SUBTITLE_SEARCH_TIMEOUT_MS) { runSearch(scopedLangs) }
+        }
         var timedOut = scopedResult == null
         if (!timedOut && scopedResult!!.second) {
             // Scoped search finished but found nothing — the addon either ignored langs= or
@@ -304,16 +319,16 @@ fun RetainedPlayerHost(
                     viewModel.setAddonSubtitles(
                         emptyList(),
                         stillLoading = false,
-                        error = "No subtitles found for ${scopedLangs.joinToString(", ")}. Searched all languages too — none available.",
+                        error = "Nobody has uploaded ${languageCodeToName(scopedLangs.first())} subtitles for this one yet.",
                     )
                 }
             }
         }
         if (timedOut) {
             viewModel.setAddonSubtitles(
-                emptyList(),
+                arrived,
                 stillLoading = false,
-                error = "Subtitle search timed out — some addons did not respond. Try again.",
+                error = "The subtitle search took too long. Try again.".takeIf { arrived.isEmpty() },
             )
         }
     }
@@ -367,10 +382,11 @@ fun RetainedPlayerHost(
         )
         secondaryJob = scope.launch {
             try {
-                val digitalReleaseStatus = digitalReleaseLookup?.movieStatus(
-                    contentId = requestId,
-                    contentType = requestType,
-                )
+                // Alongside, not before: the list must not wait for a release-date lookup.
+                launch {
+                    val status = digitalReleaseLookup?.movieStatus(contentId = requestId, contentType = requestType)
+                    if (status != null) secondaryState = secondaryState.copy(digitalReleaseStatus = status)
+                }
                 val groups = streamsDataSource.streamGroups(
                     type = requestType,
                     id = requestId,
@@ -385,7 +401,6 @@ fun RetainedPlayerHost(
                     secondaryState = secondaryState.copy(
                         sourceGroups = applied,
                         sourceLoading = applied.isEmpty() || applied.all { it.state is StreamGroupState.Loading },
-                        digitalReleaseStatus = digitalReleaseStatus ?: secondaryState.digitalReleaseStatus,
                     )
                 }
                 secondaryState = secondaryState.copy(sourceLoading = false)
@@ -970,6 +985,14 @@ fun RetainedPlayerHost(
         }
     }
 
+    // A sheet hands the cursor back to its button; a menu opened afresh starts on Play.
+    val lastMenuAction = remember { mutableStateOf(PlayAction) }
+    val menuFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val skipFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(playerState.showControls) {
+        if (!playerState.showControls) lastMenuAction.value = PlayAction
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
     PlayerScreen(
         viewModel = viewModel,
@@ -1025,6 +1048,9 @@ fun RetainedPlayerHost(
                 currentPositionMs = controlsTimeline.currentPosition,
                 durationMs = controlsTimeline.duration,
                 bufferedPositionMs = controlsTimeline.bufferedPosition,
+                lastAction = lastMenuAction,
+                menuFocusRequester = menuFocus,
+                skipFocusRequester = skipFocus.takeIf { state.activeSkipInterval != null && !state.skipIntervalDismissed },
             )
         },
         secondaryOverlay = { _, _ ->
@@ -1077,6 +1103,8 @@ fun RetainedPlayerHost(
                 state = state,
                 actions = actions,
                 focusRequester = focusRequester,
+                menu = menuFocus,
+                fromMenu = skipFocus,
             )
         },
         postPlayOverlay = { state, actions ->
@@ -1124,7 +1152,7 @@ fun RetainedPlayerHost(
                 artUrl = episodeHandoffArtUrl,
                 contentId = secondaryState.episodeSourceId ?: contentId,
                 title = episodeHandoffTitle.ifBlank { title },
-                statusMessage = "Finding a playable stream...",
+                statusMessage = "Finding the best version",
                 showChooser = false,
                 onChooseSource = {},
                 onBack = {

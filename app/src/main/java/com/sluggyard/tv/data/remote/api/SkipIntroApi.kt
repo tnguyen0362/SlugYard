@@ -42,6 +42,31 @@ data class IntroDbSegment(
     @Json(name = "updated_at") val updatedAt: String? = null
 )
 
+// --- TheIntroDB API ---
+
+interface TheIntroDbApi {
+    @GET("v2/media")
+    suspend fun getMedia(
+        @Query("imdb_id") imdbId: String,
+        @Query("season") season: Int,
+        @Query("episode") episode: Int
+    ): Response<TheIntroDbResponse>
+}
+
+@JsonClass(generateAdapter = true)
+data class TheIntroDbResponse(
+    @Json(name = "intro") val intro: List<TheIntroDbSegment>? = null,
+    @Json(name = "recap") val recap: List<TheIntroDbSegment>? = null,
+    @Json(name = "credits") val credits: List<TheIntroDbSegment>? = null
+)
+
+/** A missing start means the beginning of the file, a missing end its last second. */
+@JsonClass(generateAdapter = true)
+data class TheIntroDbSegment(
+    @Json(name = "start_ms") val startMs: Long? = null,
+    @Json(name = "end_ms") val endMs: Long? = null
+)
+
 // --- AniSkip API ---
 
 interface AniSkipApi {

@@ -96,7 +96,7 @@ fun CloudManagerScreen(
             .background(SlugYardPalette.Canvas)
             .verticalScroll(scroll)
             .padding(SlugYardTvMetrics.ScreenHorizontalInset)
-            .padding(bottom = 48.dp),
+            .padding(top = SlugYardTvMetrics.TopBarContentTop - SlugYardTvMetrics.ScreenHorizontalInset, bottom = 48.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Text("Cloud files", style = MaterialTheme.typography.displaySmall)
